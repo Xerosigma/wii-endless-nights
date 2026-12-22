@@ -61,9 +61,6 @@ typedef struct {
     int wood;
     int meat;
     int selected;
-    int might;
-    int agility;
-    int vitality;
 } Survival;
 
 typedef struct {
@@ -857,7 +854,7 @@ int main(int argc, char **argv) {
     bool pointer_valid = false;
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
-    Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9};
+    Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0};
     Entity trees[3] = {
         {105,330,true,105,330,0,0,0,0,0,0,0},
         {515,315,true,515,315,0,0,0,0,0,0,0},
@@ -877,9 +874,9 @@ int main(int argc, char **argv) {
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, 320.0f, 390.0f, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
 
