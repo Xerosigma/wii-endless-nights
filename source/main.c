@@ -1282,10 +1282,35 @@ static void __attribute__((unused)) update_motion_plus_targeting(PlayerSlot *pla
     player->gyro_pitch_offset_px = lerpf(player->gyro_pitch_offset_px, target_pitch_px, blend);
 }
 
+#define DROP_ITEM_CAPACITY 32
+
+static void spawn_dropped_item(DroppedItem *items, float x, float y, int type, unsigned int seed) {
+    for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
+        if (!items[d].active) {
+            const float angle = roll_range_f(0.0f, TWO_PI_F, seed ^ (uint32_t)(d * 97u));
+            const float dist = roll_range_f(6.0f, 20.0f, seed ^ (uint32_t)(d * 193u));
+            const float dx = clampf(x + cosf(angle) * dist, 15.0f, SCREEN_W - 15.0f);
+            const float dy = clampf(y + sinf(angle) * dist, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+            items[d] = (DroppedItem){
+                dx, dy, terrain_surface_z_at(dx, dy) + 0.35f,
+                type, true
+            };
+            return;
+        }
+    }
+}
+
+static void spawn_dropped_burst(DroppedItem *items, float x, float y, int type, int count, unsigned int seed) {
+    if (count < 1) count = 1;
+    for (int k = 0; k < count; ++k) {
+        spawn_dropped_item(items, x, y, type, seed ^ (uint32_t)(k * 0x9E3779B9u + 17u));
+    }
+}
+
 static void __attribute__((unused)) interact(int player_idx, uint32_t player_color,
                      float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
-                     Survival *survival, AudioEngineState *audio, unsigned int frame) {
+                     DroppedItem *drops_out, Survival *survival, AudioEngineState *audio, unsigned int frame) {
     const float reach = survival->has_spear ? 76.0f : 50.0f;
     const int dmg = survival->has_spear ? 3 : ((survival->selected == 2) ? 2 : 1);
     char msg[64];
@@ -1323,7 +1348,8 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
             if (trees[i].hp <= 0) {
                 trees[i].hp = 0;
                 trees[i].active = false;
-                survival->wood += roll_die(6, frame ^ (uint32_t)(i * 919u) ^ 0x22B2u);
+                const int logs = roll_die(6, frame ^ (uint32_t)(i * 919u) ^ 0x22B2u);
+                spawn_dropped_burst(drops_out, trees[i].x, trees[i].y, 0, logs, frame ^ (uint32_t)(i * 1301u));
             }
             return;
         }
@@ -1351,7 +1377,8 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (wolf->hp <= 0) {
             wolf->hp = 0;
             wolf->active = false;
-            survival->meat += roll_die(3, frame ^ 0x55E5u);
+            const int drops = roll_die(3, frame ^ 0x55E5u);
+            spawn_dropped_burst(drops_out, wolf->x, wolf->y, 1, drops, frame ^ 0x55E5u);
         }
         return;
     }
@@ -1363,7 +1390,8 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (big_wolf->hp <= 0) {
             big_wolf->hp = 0;
             big_wolf->active = false;
-            survival->meat += roll_die(6, frame ^ 0x8818u);
+            const int drops = roll_die(6, frame ^ 0x8818u);
+            spawn_dropped_burst(drops_out, big_wolf->x, big_wolf->y, 1, drops, frame ^ 0x8818u);
         }
         return;
     }
@@ -1406,7 +1434,8 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
                     if (hp <= 0) {
                         write_ov->tree_hp[slot] = 0;
                         write_ov->tree_mask |= (unsigned char)(1u << slot);
-                        survival->wood += roll_die(6, frame ^ chunk_hash(cx, cy, 700u + slot));
+                        const int logs = roll_die(6, frame ^ chunk_hash(cx, cy, 700u + slot));
+                        spawn_dropped_burst(drops_out, tx, ty, 0, logs, frame ^ chunk_hash(cx, cy, 701u + slot));
                     } else {
                         write_ov->tree_hp[slot] = (unsigned char)hp;
                     }
@@ -1443,7 +1472,8 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
                     if (hp <= 0) {
                         write_ov->wolf_hp = 0;
                         write_ov->wolf_dead = true;
-                        survival->meat += roll_die(3, frame ^ chunk_hash(cx, cy, 800u));
+                        const int drops = roll_die(3, frame ^ chunk_hash(cx, cy, 800u));
+                        spawn_dropped_burst(drops_out, wx, wy, 1, drops, frame ^ chunk_hash(cx, cy, 801u));
                     } else {
                         write_ov->wolf_hp = (unsigned char)hp;
                     }
@@ -1743,7 +1773,7 @@ int main(int argc, char **argv) {
     };
     Entity wolf = {585,400,0,0,0.55f,true,true,585,400,0,0,0,0,0,0,roll_die(6, 303u)};
     Entity big_wolf = {45,260,0,0,0.75f,true,false,45,260,0,0,0,0,0,0,roll_die(6, 404u) + roll_die(6, 405u)};
-    DroppedItem dropped_items[8] = {{0}};
+    DroppedItem dropped_items[DROP_ITEM_CAPACITY] = {{0}};
     int last_phase = -1;
 
     PlayerSlot players[MAX_PLAYERS] = {
@@ -1873,7 +1903,7 @@ int main(int argc, char **argv) {
         }
         if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
             interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, &players[0].survival, &audio, frame);
+                     &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
         }
         if (frame == 120u) {
             players[0].target_x = trees[0].x;
@@ -1881,7 +1911,7 @@ int main(int argc, char **argv) {
         }
         if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
             interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, &players[0].survival, &audio, frame);
+                     &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
         }
         if (frame == 320u) {
             dropped_items[0] = (DroppedItem){
@@ -1959,7 +1989,7 @@ int main(int argc, char **argv) {
                 Survival slot_view = players[i].survival;
                 slot_view.fire_fuel = communal_fire_fuel;
                 interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
-                         &wolf, &big_wolf, &slot_view, &audio, frame);
+                         &wolf, &big_wolf, dropped_items, &slot_view, &audio, frame);
                 players[i].survival.wood = slot_view.wood;
                 players[i].survival.meat = slot_view.meat;
                 players[i].survival.scrap = slot_view.scrap;
@@ -1974,7 +2004,7 @@ int main(int argc, char **argv) {
                     players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 12, 12,
                     players[i].z + players[i].half_height, players[i].half_height);
                 bool picked_up = false;
-                for (int d = 0; d < 8; ++d) {
+                for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
                     if (!dropped_items[d].active) continue;
                     AabbCollider item_box = {
                         dropped_items[d].x - 8, dropped_items[d].y - 8,
@@ -1995,7 +2025,7 @@ int main(int argc, char **argv) {
                     Survival slot_view = players[i].survival;
                     slot_view.fire_fuel = communal_fire_fuel;
                     interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
-                             &wolf, &big_wolf, &slot_view, &audio, frame);
+                             &wolf, &big_wolf, dropped_items, &slot_view, &audio, frame);
                     players[i].survival.wood = slot_view.wood;
                     players[i].survival.meat = slot_view.meat;
                     players[i].survival.scrap = slot_view.scrap;
@@ -2018,7 +2048,7 @@ int main(int argc, char **argv) {
                 const bool can_drop = (players[i].survival.selected == 0 && players[i].survival.wood > 0)
                     || (players[i].survival.selected == 1 && players[i].survival.meat > 0);
                 if (can_drop) {
-                    for (int d = 0; d < 8; ++d) {
+                    for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
                         if (!dropped_items[d].active) {
                             const float dx = players[i].x + players[i].facing_x * 24.0f;
                             const float dy = players[i].y + players[i].facing_y * 24.0f;
@@ -2080,6 +2110,18 @@ int main(int argc, char **argv) {
 
             step_entity_vertical(&players[i].z, &players[i].vz, &players[i].grounded,
                                  terrain_surface_z_at(players[i].x, players[i].y), dt);
+
+            for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
+                if (!dropped_items[d].active) continue;
+                if (fabsf(players[i].z - (dropped_items[d].z - 0.35f)) <= 2.2f
+                    && distance_between(players[i].x, players[i].y, dropped_items[d].x, dropped_items[d].y) < 18.0f) {
+                    if (dropped_items[d].type == 0) ++players[i].survival.wood;
+                    else if (dropped_items[d].type == 1) ++players[i].survival.meat;
+                    else ++players[i].survival.scrap;
+                    dropped_items[d].active = false;
+                    audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
+                }
+            }
 
             if (players[i].survival.torch_lit && players[i].survival.torch_fuel > 0.0f) {
                 players[i].survival.torch_fuel = clampf(
@@ -2254,13 +2296,20 @@ int main(int argc, char **argv) {
             draw_fire(FIRE_X, FIRE_Y, terrain_surface_z_at(FIRE_X, FIRE_Y), communal_fire_fuel, &fire_anim, &telemetry);
             draw_box_counted(FIRE_X + 34.0f, FIRE_Y, terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y) + 0.35f,
                              0.78f, 0.45f, 0.42f, 0x8F6338FF, &telemetry, 12);
-            for (int i = 0; i < 8; ++i) {
-                if (!dropped_items[i].active) continue;
-                draw_box_counted(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
-                                 dropped_items[i].type == 0 ? 0.55f : 0.42f,
+            for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
+                if (!dropped_items[d].active) continue;
+                const float ground_z = terrain_surface_z_at(dropped_items[d].x, dropped_items[d].y);
+                if (dropped_items[d].z > ground_z + 0.14f) {
+                    dropped_items[d].z = fmaxf(ground_z + 0.14f, dropped_items[d].z - 0.08f);
+                }
+                const unsigned int drop_color = (dropped_items[d].type == 0)
+                    ? 0xA66534FF
+                    : (dropped_items[d].type == 1 ? 0xE88A9AFF : 0x8F9AA8FF);
+                draw_box_counted(dropped_items[d].x, dropped_items[d].y, dropped_items[d].z,
+                                 dropped_items[d].type == 0 ? 0.66f : 0.42f,
                                  0.24f,
-                                 dropped_items[i].type == 0 ? 0.28f : 0.42f,
-                                 dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF,
+                                 dropped_items[d].type == 0 ? 0.24f : 0.42f,
+                                 drop_color,
                                  &telemetry, 12);
             }
             for (int i = 0; i < MAX_PLAYERS; ++i) {
