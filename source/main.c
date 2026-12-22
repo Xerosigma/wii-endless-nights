@@ -194,6 +194,14 @@ static int roll_die(int sides, uint32_t seed) {
     return (int)(seed % (uint32_t)sides) + 1;
 }
 
+static float roll_range_f(float min_val, float max_val, uint32_t seed) {
+    seed ^= seed >> 13;
+    seed *= 0x85ebca6bu;
+    seed ^= seed >> 16;
+    const float unit = (float)(seed & 0xffffu) / 65535.0f;
+    return min_val + (max_val - min_val) * unit;
+}
+
 static float distance_between(float ax, float ay, float bx, float by) {
     const float dx = bx - ax;
     const float dy = by - ay;
@@ -620,7 +628,8 @@ static void interact(float px, float py, Entity *trees, int tree_count,
     if (distance_between(px, py, 320.0f, 305.0f) < 75.0f &&
         survival->selected == 0 && survival->wood > 0) {
         --survival->wood;
-        survival->fire_fuel = clampf(survival->fire_fuel + 35.0f, 0.0f, 100.0f);
+        const float fuel_gain = roll_range_f(24.0f, 42.0f, frame ^ (uint32_t)(px * 13.0f) ^ 0x51A7u);
+        survival->fire_fuel = clampf(survival->fire_fuel + fuel_gain, 0.0f, MAX_STAT_CAP);
         audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
         return;
     }
@@ -828,7 +837,10 @@ static void update_wolf_ai(Entity *w, bool is_big,
                !is_big, fire_fuel, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
 
     if (distance_between(w->x, w->y, players[target].x, players[target].y) < 27.0f && frame % 30 == 0) {
-        players[target].survival.health = clampf(players[target].survival.health - (is_big ? 9.0f : 5.0f), 0.0f, 100.0f);
+        const float dmg = is_big
+            ? roll_range_f(6.0f, 12.0f, frame ^ 0xB5297A4Du)
+            : roll_range_f(3.0f, 9.0f, frame ^ 0x68E31DA4u);
+        players[target].survival.health = clampf(players[target].survival.health - dmg, 0.0f, MAX_STAT_CAP);
     }
 }
 
@@ -994,7 +1006,9 @@ int main(int argc, char **argv) {
             }
             if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
                 --players[i].survival.meat;
-                players[i].survival.stamina = clampf(players[i].survival.stamina + 30.0f, 0.0f, MAX_STAT_CAP);
+                const float heal_amt = roll_range_f(10.0f, 30.0f, frame ^ (uint32_t)(i * 7919 + players[i].survival.meat * 101));
+                players[i].survival.health = clampf(players[i].survival.health + heal_amt, 0.0f, MAX_STAT_CAP);
+                players[i].survival.stamina = clampf(players[i].survival.stamina + roll_range_f(18.0f, 36.0f, frame ^ 0x27D4EB2Du), 0.0f, MAX_STAT_CAP);
                 audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
             }
             if (p_down & WPAD_BUTTON_DOWN) {
@@ -1044,20 +1058,23 @@ int main(int argc, char **argv) {
                 players[i].y = old_py;
             }
 #endif
-            if (p_moving) players[i].survival.stamina = clampf(players[i].survival.stamina - 0.025f, 0.0f, MAX_STAT_CAP);
-            else players[i].survival.stamina = clampf(players[i].survival.stamina + 0.012f, 0.0f, MAX_STAT_CAP);
+            const float stam_step = p_moving
+                ? -roll_range_f(0.018f, 0.036f, frame ^ (uint32_t)(i * 313u))
+                : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u));
+            players[i].survival.stamina = clampf(players[i].survival.stamina + stam_step, 0.0f, MAX_STAT_CAP);
         }
 
         update_multiplayer_camera(players, &mp_cam);
         camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
         camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
-        communal_fire_fuel = clampf(communal_fire_fuel - 0.004f, 0.0f, MAX_STAT_CAP);
+        communal_fire_fuel = clampf(communal_fire_fuel - roll_range_f(0.003f, 0.006f, frame ^ 0xA24BAED1u), 0.0f, MAX_STAT_CAP);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
             if (communal_fire_fuel > 0.0f &&
                 distance_between(players[i].x, players[i].y, 320.0f, 305.0f) < 90.0f) {
-                players[i].survival.health = clampf(players[i].survival.health + 0.025f, 0.0f, MAX_STAT_CAP);
+                const float warmth = roll_range_f(0.015f, 0.036f, frame ^ (uint32_t)(i * 613u));
+                players[i].survival.health = clampf(players[i].survival.health + warmth, 0.0f, MAX_STAT_CAP);
             }
         }
 
