@@ -2051,6 +2051,23 @@ int main(int argc, char **argv) {
                     players[i].target_y = camera_game_y - dx * sinf(yaw) + dy * cosf(yaw);
                 }
             }
+            if (players[i].survival.aiming_throw && players[i].pointer_valid) {
+                const float aim_dx = (players[i].pointer_x - SCREEN_W * 0.5f);
+                const float aim_dy = (players[i].pointer_y - 300.0f);
+                const float yaw = camera_yaw_rad;
+                const float world_aim_x = camera_game_x + aim_dx * cosf(yaw) + aim_dy * sinf(yaw);
+                const float world_aim_y = camera_game_y - aim_dx * sinf(yaw) + aim_dy * cosf(yaw);
+                const float fdx = world_aim_x - players[i].x;
+                const float fdy = world_aim_y - players[i].y;
+                const float flen = sqrtf(fdx * fdx + fdy * fdy);
+                if (flen > 1.0f) {
+                    players[i].facing_x = fdx / flen;
+                    players[i].facing_y = fdy / flen;
+                }
+                const float clamped_dist = clampf(flen, 32.0f, 185.0f);
+                players[i].target_x = players[i].x + players[i].facing_x * clamped_dist;
+                players[i].target_y = players[i].y + players[i].facing_y * clamped_dist;
+            }
             if (i == 0) {
                 if (p_down & WPAD_BUTTON_PLUS) {
                     camera_yaw_step = (camera_yaw_step + 1) & 7;
@@ -2108,13 +2125,18 @@ int main(int argc, char **argv) {
             }
             if (p_up & WPAD_BUTTON_B) {
                 if (players[i].survival.aiming_throw) {
-                    const float tx = clampf(players[i].x + players[i].facing_x * 130.0f, 15.0f, SCREEN_W - 15.0f);
-                    const float ty = clampf(players[i].y + players[i].facing_y * 130.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+                    const float aim_dist = clampf(
+                        distance_between(players[i].x, players[i].y, players[i].target_x, players[i].target_y),
+                        48.0f, 185.0f);
+                    const float tx = clampf(players[i].x + players[i].facing_x * aim_dist, 15.0f, SCREEN_W - 15.0f);
+                    const float ty = clampf(players[i].y + players[i].facing_y * aim_dist, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
                     int dur = players[i].survival.spear_durability;
                     if (roll_die(6, frame ^ 0xE22u) != 1) dur -= 1;
                     spawn_dropped_item_dur(dropped_items, tx, ty, 3, dur, frame ^ (uint32_t)(i * 997u));
                     players[i].survival.has_spear = false;
                     players[i].survival.spear_durability = 0;
+                    players[i].target_x = players[i].x;
+                    players[i].target_y = players[i].y;
                     audio_trigger_sfx_varied(&audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
                     audio_trigger_remote_slice_sfx(players[i].chan, frame);
                     players[i].survival.aiming_throw = false;
@@ -2199,6 +2221,15 @@ int main(int argc, char **argv) {
         bool any_torch_lit = false;
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
+            if (players[i].survival.health <= 0.0f) {
+                players[i].survival.aiming_throw = false;
+                players[i].survival.throw_charge_frames = 0;
+                players[i].target_x = players[i].x;
+                players[i].target_y = players[i].y;
+                step_entity_vertical(&players[i].z, &players[i].vz, &players[i].grounded,
+                                     terrain_surface_z_at(players[i].x, players[i].y), dt);
+                continue;
+            }
             const float old_px = players[i].x;
             const float old_py = players[i].y;
             const float facing_dx = players[i].target_x - players[i].x;
@@ -2208,9 +2239,11 @@ int main(int argc, char **argv) {
                 players[i].facing_x = facing_dx / facing_length;
                 players[i].facing_y = facing_dy / facing_length;
             }
-            const bool p_moving = move_toward(&players[i].x, &players[i].y,
-                                              players[i].target_x, players[i].target_y,
-                                              players[i].survival.stamina > 0.0f ? 2.5f : 1.0f);
+            const bool p_moving = players[i].survival.aiming_throw
+                ? false
+                : move_toward(&players[i].x, &players[i].y,
+                              players[i].target_x, players[i].target_y,
+                              players[i].survival.stamina > 0.0f ? 2.5f : 1.0f);
 
             const float next_ground_z = terrain_surface_z_at(players[i].x, players[i].y);
             const float delta_z = next_ground_z - players[i].z;
@@ -2273,11 +2306,13 @@ int main(int argc, char **argv) {
             const bool stationary_torch = !p_moving
                 && players[i].survival.torch_lit
                 && players[i].survival.torch_fuel > 0.0f;
-            const float stam_step = p_moving
-                ? -roll_range_f(0.018f, 0.036f, frame ^ (uint32_t)(i * 313u))
-                : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u))
-                    + (inside_fire ? 0.012f : 0.0f)
-                    + (stationary_torch ? 0.008f : 0.0f);
+            const float stam_step = players[i].survival.aiming_throw
+                ? 0.0f
+                : (p_moving
+                    ? -roll_range_f(0.018f, 0.036f, frame ^ (uint32_t)(i * 313u))
+                    : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u))
+                        + (inside_fire ? 0.012f : 0.0f)
+                        + (stationary_torch ? 0.008f : 0.0f));
             players[i].survival.stamina = clampf(players[i].survival.stamina + stam_step, 0.0f, MAX_STAT_CAP);
 
             if (inside_fire) {
@@ -2386,6 +2421,9 @@ int main(int argc, char **argv) {
                     GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
                     GX_SetScissor(div_x, 0, 640 - div_x, 480);
                     owner_idx = (mp_cam.right_owner >= 0) ? mp_cam.right_owner : mp_cam.secondary_idx;
+                }
+                if (players[owner_idx].survival.health <= 0.0f) {
+                    owner_idx = mp_cam.primary_idx;
                 }
                 camera_game_x = players[owner_idx].x;
                 camera_game_y = players[owner_idx].y;
