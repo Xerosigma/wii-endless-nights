@@ -130,6 +130,10 @@ typedef struct {
     int cx;
     int cy;
     unsigned char tree_mask;
+    unsigned char tree_hp[3];
+    unsigned char rabbit_hp;
+    unsigned char wolf_hp;
+    unsigned char fish_mask;
     bool rabbit_dead;
     bool wolf_dead;
     bool used;
@@ -148,7 +152,18 @@ static ChunkOverride *find_chunk_override(int cx, int cy, bool create) {
     if (!create) return NULL;
     ChunkOverride *entry = &chunk_overrides[chunk_override_cursor];
     chunk_override_cursor = (chunk_override_cursor + 1) % CHUNK_OVERRIDE_CAPACITY;
-    *entry = (ChunkOverride){cx, cy, 0u, false, false, true};
+    *entry = (ChunkOverride){
+        cx, cy, 0u,
+        {
+            (unsigned char)roll_die(6, chunk_hash(cx, cy, 501u)),
+            (unsigned char)roll_die(6, chunk_hash(cx, cy, 502u)),
+            (unsigned char)roll_die(6, chunk_hash(cx, cy, 503u))
+        },
+        (unsigned char)roll_die(3, chunk_hash(cx, cy, 504u)),
+        (unsigned char)roll_die(6, chunk_hash(cx, cy, 505u)),
+        0u,
+        false, false, true
+    };
     return entry;
 }
 
@@ -1132,39 +1147,58 @@ static void __attribute__((unused)) update_motion_plus_targeting(PlayerSlot *pla
 static void __attribute__((unused)) interact(float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
-    const int wood_yield = (survival->selected == 2) ? 3 : 2;
-    const int meat_yield = (survival->selected == 2) ? 2 : 1;
+    const int dmg = (survival->selected == 2) ? 2 : 1;
 
     for (int i = 0; i < tree_count; ++i) {
         if (trees[i].active && fabsf(pz - trees[i].z) <= 2.2f
             && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
-            trees[i].active = false;
-            survival->wood += wood_yield;
+            if (trees[i].hp <= 0) trees[i].hp = roll_die(6, frame ^ (uint32_t)(i * 911u) ^ 0x11A1u);
+            trees[i].hp -= dmg;
             audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
+            if (trees[i].hp <= 0) {
+                trees[i].hp = 0;
+                trees[i].active = false;
+                survival->wood += roll_die(6, frame ^ (uint32_t)(i * 919u) ^ 0x22B2u);
+            }
             return;
         }
     }
     for (int i = 0; i < rabbit_count; ++i) {
         if (rabbits[i].active && fabsf(pz - rabbits[i].z) <= 2.0f
             && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
-            rabbits[i].active = false;
-            survival->meat += 1;
+            if (rabbits[i].hp <= 0) rabbits[i].hp = roll_die(3, frame ^ (uint32_t)(i * 331u));
+            rabbits[i].hp -= dmg;
             audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
+            if (rabbits[i].hp <= 0) {
+                rabbits[i].hp = 0;
+                rabbits[i].active = false;
+                survival->meat += 1;
+            }
             return;
         }
     }
     if (wolf->active && fabsf(pz - wolf->z) <= 2.0f
         && distance_between(px, py, wolf->x, wolf->y) < 48.0f) {
-        wolf->active = false;
-        survival->meat += meat_yield;
+        if (wolf->hp <= 0) wolf->hp = roll_die(6, frame ^ 0x44D4u);
+        wolf->hp -= dmg;
         audio_trigger_sfx(audio, AUDIO_SFX_SNARL);
+        if (wolf->hp <= 0) {
+            wolf->hp = 0;
+            wolf->active = false;
+            survival->meat += roll_die(3, frame ^ 0x55E5u);
+        }
         return;
     }
     if (big_wolf->active && fabsf(pz - big_wolf->z) <= 2.2f
         && distance_between(px, py, big_wolf->x, big_wolf->y) < 52.0f) {
-        big_wolf->active = false;
-        survival->meat += meat_yield + 2;
+        if (big_wolf->hp <= 0) big_wolf->hp = roll_die(6, frame ^ 0x66F6u) + roll_die(6, frame ^ 0x7707u);
+        big_wolf->hp -= dmg;
         audio_trigger_sfx(audio, AUDIO_SFX_HOWL);
+        if (big_wolf->hp <= 0) {
+            big_wolf->hp = 0;
+            big_wolf->active = false;
+            survival->meat += roll_die(6, frame ^ 0x8818u);
+        }
         return;
     }
     if (fabsf(pz - terrain_surface_z_at(FIRE_X, FIRE_Y)) <= 2.2f
@@ -1200,9 +1234,16 @@ static void __attribute__((unused)) interact(float px, float py, float pz, Entit
                 if (!point_clear_of_pools(tx, ty)) continue;
                 if (distance_between(px, py, tx, ty) < 50.0f) {
                     ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
-                    write_ov->tree_mask |= (unsigned char)(1u << slot);
-                    survival->wood += wood_yield;
+                    int hp = write_ov->tree_hp[slot] ? (int)write_ov->tree_hp[slot] : roll_die(6, chunk_hash(cx, cy, 501u + slot));
+                    hp -= dmg;
                     audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
+                    if (hp <= 0) {
+                        write_ov->tree_hp[slot] = 0;
+                        write_ov->tree_mask |= (unsigned char)(1u << slot);
+                        survival->wood += roll_die(6, frame ^ chunk_hash(cx, cy, 700u + slot));
+                    } else {
+                        write_ov->tree_hp[slot] = (unsigned char)hp;
+                    }
                     return;
                 }
             }
@@ -1212,9 +1253,16 @@ static void __attribute__((unused)) interact(float px, float py, float pz, Entit
                 const float ry = origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f);
                 if (distance_between(px, py, rx, ry) < 45.0f) {
                     ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
-                    write_ov->rabbit_dead = true;
-                    survival->meat += 1;
+                    int hp = write_ov->rabbit_hp ? (int)write_ov->rabbit_hp : roll_die(3, chunk_hash(cx, cy, 504u));
+                    hp -= dmg;
                     audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
+                    if (hp <= 0) {
+                        write_ov->rabbit_hp = 0;
+                        write_ov->rabbit_dead = true;
+                        survival->meat += 1;
+                    } else {
+                        write_ov->rabbit_hp = (unsigned char)hp;
+                    }
                     return;
                 }
             }
@@ -1223,10 +1271,33 @@ static void __attribute__((unused)) interact(float px, float py, float pz, Entit
                 const float wy = origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f);
                 if (distance_between(px, py, wx, wy) < 48.0f) {
                     ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
-                    write_ov->wolf_dead = true;
-                    survival->meat += meat_yield;
+                    int hp = write_ov->wolf_hp ? (int)write_ov->wolf_hp : roll_die(6, chunk_hash(cx, cy, 505u));
+                    hp -= dmg;
                     audio_trigger_sfx(audio, AUDIO_SFX_SNARL);
+                    if (hp <= 0) {
+                        write_ov->wolf_hp = 0;
+                        write_ov->wolf_dead = true;
+                        survival->meat += roll_die(3, frame ^ chunk_hash(cx, cy, 800u));
+                    } else {
+                        write_ov->wolf_hp = (unsigned char)hp;
+                    }
                     return;
+                }
+            }
+            ChunkPoolSpec pool = make_chunk_pool(cx, cy);
+            if (pool.has_pool) {
+                for (int fi = 0; fi < pool.fish_count; ++fi) {
+                    if (ov && (ov->fish_mask & (1u << fi))) continue;
+                    const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 14.0f;
+                    const float fx = pool.fish_x[fi] + cosf(pool.fish_angle[fi]) * swim;
+                    const float fy = pool.fish_y[fi] + sinf(pool.fish_angle[fi]) * swim;
+                    if (distance_between(px, py, fx, fy) < 36.0f) {
+                        ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
+                        write_ov->fish_mask |= (unsigned char)(1u << fi);
+                        survival->meat += 1;
+                        audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
+                        return;
+                    }
                 }
             }
         }
@@ -1480,16 +1551,16 @@ int main(int argc, char **argv) {
     FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
     Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f};
     Entity trees[3] = {
-        {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,0},
-        {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,0},
-        {185,420,0,0,1.5f,true,true,185,420,0,0,0,0,0,0,0}
+        {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,roll_die(6, 11u)},
+        {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,roll_die(6, 22u)},
+        {185,420,0,0,1.5f,true,true,185,420,0,0,0,0,0,0,roll_die(6, 33u)}
     };
     Entity rabbits[2] = {
         {455,410,0,0,0.35f,true,true,455,410,0,0,0,0,0,0,roll_die(3, 101u)},
         {245,350,0,0,0.35f,true,true,245,350,0,0,0,0,0,0,roll_die(3, 202u)}
     };
     Entity wolf = {585,400,0,0,0.55f,true,true,585,400,0,0,0,0,0,0,roll_die(6, 303u)};
-    Entity big_wolf = {45,260,0,0,0.75f,true,false,45,260,0,0,0,0,0,0,roll_die(6, 404u)};
+    Entity big_wolf = {45,260,0,0,0.75f,true,false,45,260,0,0,0,0,0,0,roll_die(6, 404u) + roll_die(6, 405u)};
     DroppedItem dropped_items[8] = {{0}};
     int last_phase = -1;
 
