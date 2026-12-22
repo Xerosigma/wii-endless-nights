@@ -82,12 +82,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container:
-      image: ghcr.io/xerosigma/wii-endless-nights-dolphin-ci:latest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged --shm-size=1g
 
     steps:
       - name: Download Wii build
@@ -96,37 +90,31 @@ jobs:
           name: endless-nights-wii
           path: artifact
 
+      - name: Install Dolphin and capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dolphin-emu xvfb xauth imagemagick ffmpeg pulseaudio
+          command -v dolphin-emu
+          dolphin-emu --version || true
+
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
           mkdir -p screenshots recordings
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
-          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
           pulseaudio --start --exit-idle-time=-1 || true
           pactl load-module module-null-sink sink_name=dolphin_sink sink_properties=device.description=DolphinSink || true
           pactl set-default-sink dolphin_sink || true
           xvfb-run -a -s "-screen 0 640x480x24" bash -c '
-            PULSE_SINK=dolphin_sink dbus-run-session -- flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
-              org.DolphinEmu.dolphin-emu \
-              -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
-              > dolphin.log 2>&1 &
+            PULSE_SINK=dolphin_sink dolphin-emu -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
+              > "$GITHUB_WORKSPACE/dolphin.log" 2>&1 &
             dolphin_pid=$!
             sleep 1
-            echo "DIAG display=${DISPLAY:-unset} pulse=${PULSE_SERVER:-unset} xdg=${XDG_RUNTIME_DIR:-unset} home=${HOME:-unset}"
-            echo "DIAG user=$(id)"
-            flatpak --version 2>&1 || echo "DIAG no flatpak"
-            flatpak list --system 2>&1 | head -5 || true
-            ls -la /run/user 2>&1 || echo "DIAG no /run/user"
-            ls -la /var/run/dbus 2>&1 || echo "DIAG no /var/run/dbus"
-            timeout 20 flatpak run --verbose --command=sh org.DolphinEmu.dolphin-emu -c 'echo DIAG inside-sandbox-ok' 2>&1 | tail -30 || echo "DIAG sandbox probe failed"
-            ls -la /tmp/.X11-unix 2>&1 || echo "DIAG no /tmp/.X11-unix"
-            sleep 4
-            if kill -0 "$dolphin_pid" 2>/dev/null; then echo "DIAG dolphin alive after 5s"; else echo "DIAG dolphin exited"; cat "$GITHUB_WORKSPACE/dolphin.log"; exit 1; fi
-            ps -eo pid,args | grep -i [d]olphin || echo "DIAG no dolphin process"
             ffmpeg -y -f x11grab -video_size 640x480 -framerate 30 -i "${DISPLAY:-:99}" \
               -f pulse -ac 2 -i dolphin_sink.monitor \
               -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k \
-              -t 15 recordings/dolphin-smoke.mp4 > ffmpeg.log 2>&1 &
+              -t 15 recordings/dolphin-smoke.mp4 > "$GITHUB_WORKSPACE/ffmpeg.log" 2>&1 &
             ffmpeg_pid=$!
+            sleep 4
+            if kill -0 "$dolphin_pid" 2>/dev/null; then echo "Dolphin alive after 5s"; else echo "Dolphin exited early"; cat "$GITHUB_WORKSPACE/dolphin.log"; exit 1; fi
             for second in $(seq -w 1 15); do
               sleep 1
               import -window root "screenshots/frame-$second.png"
@@ -137,8 +125,8 @@ jobs:
           '
           test "$(find screenshots -name 'frame-*.png' | wc -l)" -eq 15
           test -s recordings/dolphin-smoke.mp4
-          cat dolphin.log
-          cat ffmpeg.log
+          cat "$GITHUB_WORKSPACE/dolphin.log"
+          cat "$GITHUB_WORKSPACE/ffmpeg.log"
 
       - name: Upload recording
         if: always()
@@ -164,8 +152,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dolphin-smoke-log
-          path:
-            dolphin.log
-            ffmpeg.log
+          path: |
+            ${{ github.workspace }}/dolphin.log
+            ${{ github.workspace }}/ffmpeg.log
           if-no-files-found: warn
           retention-days: 1
