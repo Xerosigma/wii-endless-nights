@@ -4,10 +4,12 @@ Branch: `dev` (`Xerosigma/wii-endless-nights`)
 
 ## Pending Changes & Ideas
 
-1. **Meat does not heal health:** Eating meat no longer restores health; only staying near the lit campfire regenerates health (meat remains for stamina/inventory).
-2. **Time-of-day GX depth fog (`GX_SetFog`):** Use GX depth fog tinted to match the Dawn / Day / Dusk / Night palette and clear color so distant chunks blend cleanly; tune fog depth range per phase (generous in Day, tighter at Night).
-3. **Jumping & 3D capsule colliders:** Add vertical state (`z`, `vz`, `half_height`, `grounded`) and gravity/jump integration without rewriting the existing collider architecture. Extend existing 2D capsule/circle checks with a vertical `[z_min, z_max]` overlap test (with step/coyote tolerance) and gate ground-only interactions/pickups on vertical proximity.
+1. **Meat:** No health regen; campfire-only heal; stamina/inventory kept.
+2. **GX depth fog (`GX_SetFog`):** Color = Dawn/Day/Dusk/Night clear tint; range scales Day (wide) -> Night (tight).
+3. **3D capsule colliders & jump:** Add `z`, `vz`, `half_height`, `grounded` to existing colliders; 2D check + `[z_min, z_max]` overlap + step/coyote tolerance; gate ground interactions on `z`.
+4. **Chunk elevation & auto-jump:** Seeded per-chunk `base_z`; brown cliff skirts on height deltas; auto-jump on `0 < delta_z <= max_auto_jump` (click/AI), fall on drop, clamp/block `> max_auto_jump`; resolve `z` relative to local `base_z`.
+5. **Water pools:** Seeded 2-square union cutouts per chunk; recessed basin + cliff skirts drawn opaque first; single semi-transparent blue GX pass (`depth_write = GX_FALSE`, inset/flush to avoid z-fight, modulated by time-of-day/fog).
 
 ## Backlog
 
-- **Circular 2D player fog:** Deferred in favor of `GX_SetFog`. Anchor: `split_blend == 0` -> camera/midpoint; `split_blend > 0` -> bias main toward `primary_idx`, render independent ring in PiP. Radius: `r = max(r_base * phase_scale, r_split_floor * split_blend)`. Alpha: `alpha = edge_alpha * lerp(1.0f, 0.75f, split_blend)`. Cost: single 2D pass per active viewport; zero extra camera state.
+- **Circular 2D player fog:** `split_blend == 0` -> cam/mid; `> 0` -> bias `primary_idx` + PiP ring. `r = max(r_base * phase_scale, r_split_floor * split_blend)`. `alpha = edge_alpha * lerp(1.0f, 0.75f, split_blend)`. 1 pass/viewport; 0 extra cam state.
