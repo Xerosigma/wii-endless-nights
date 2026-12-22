@@ -583,7 +583,7 @@ static bool capsule_capsule_overlap(const CapsuleCollider *a,
         || point_segment_distance(b->bx, b->by, a) < radius;
 }
 
-static bool capsule_aabb_overlap(const CapsuleCollider *capsule,
+static bool __attribute__((unused)) capsule_aabb_overlap(const CapsuleCollider *capsule,
                                  const AabbCollider *box) {
     if (!vertical_overlap(capsule->z_min, capsule->z_max, box->z_min, box->z_max)) {
         return false;
@@ -914,25 +914,27 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
                 const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
                 if (!point_clear_of_pools(tx, ty)) continue;
-                Entity tree = {tx, ty, base_z, 0.0f, 1.5f, true, !harvested};
+                Entity tree = {tx, ty, base_z, 0.0f, 1.5f, true, !harvested, tx, ty, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0};
                 draw_tree(&tree);
             }
 
             if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
+                const float rx = origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
+                    + sinf((float)frame * 0.025f + (float)cx) * 12.0f;
+                const float ry = origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f);
                 Entity rabbit = {
-                    origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
-                        + sinf((float)frame * 0.025f + (float)cx) * 12.0f,
-                    origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f),
-                    base_z, 0.0f, 0.35f, true, true
+                    rx, ry, base_z, 0.0f, 0.35f, true, true,
+                    rx, ry, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0
                 };
                 draw_rabbit(&rabbit);
             }
 
             if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
+                const float wx = origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f);
+                const float wy = origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f);
                 Entity roaming_wolf = {
-                    origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f),
-                    origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f),
-                    base_z, 0.0f, 0.55f, true, true
+                    wx, wy, base_z, 0.0f, 0.55f, true, true,
+                    wx, wy, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0
                 };
                 draw_wolf(&roaming_wolf, false);
             }
@@ -1042,7 +1044,7 @@ static bool detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngi
 static void update_motion_plus_targeting(PlayerSlot *player, float dt) {
     if (!player || !player->active) return;
 
-    u8 ext = 0;
+    u32 ext = 0;
     if (WPAD_Probe(player->chan, &ext) != WPAD_ERR_NONE || ext != WPAD_EXP_MOTIONPLUS) {
         player->motion_plus_active = false;
         player->gyro_yaw_offset_px *= expf(-12.0f * dt);
@@ -1067,7 +1069,7 @@ static void update_motion_plus_targeting(PlayerSlot *player, float dt) {
     player->gyro_pitch_offset_px = lerpf(player->gyro_pitch_offset_px, target_pitch_px, blend);
 }
 
-static void interact(float px, float py, float pz, Entity *trees, int tree_count,
+static void __attribute__((unused)) interact(float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
     const int wood_yield = (survival->selected == 2) ? 3 : 2;
