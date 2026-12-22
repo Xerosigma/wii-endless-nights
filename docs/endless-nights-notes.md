@@ -6,6 +6,7 @@ Branch: `dev` (`Xerosigma/wii-endless-nights`)
 
 1. **Meat does not heal health:** Eating meat no longer restores health; only staying near the lit campfire regenerates health (meat remains for stamina/inventory).
 2. **Time-of-day GX depth fog (`GX_SetFog`):** Use GX depth fog tinted to match the Dawn / Day / Dusk / Night palette and clear color so distant chunks blend cleanly; tune fog depth range per phase (generous in Day, tighter at Night).
+3. **Jumping & 3D capsule colliders:** Add vertical state (`z`, `vz`, `half_height`, `grounded`) and gravity/jump integration without rewriting the existing collider architecture. Extend existing 2D capsule/circle checks with a vertical `[z_min, z_max]` overlap test (with step/coyote tolerance) and gate ground-only interactions/pickups on vertical proximity.
 
 ## Backlog
 
