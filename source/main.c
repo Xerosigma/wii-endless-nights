@@ -725,7 +725,7 @@ int main(int argc, char **argv) {
 
         const unsigned int phase_frames = SMOKE_TEST ? 180 : 900;
         const int phase = (frame / phase_frames) % 4;
-        big_wolf.active = phase == 3 && survival.health > 0.0f;
+        big_wolf.active = phase == 3 && players[0].survival.health > 0.0f;
         if (phase != last_phase) {
             last_phase = phase;
             if (phase == 0) audio_trigger_sfx(&audio, AUDIO_SFX_ROOSTER);
@@ -735,129 +735,17 @@ int main(int argc, char **argv) {
         }
 
 #if SMOKE_TEST
-        pointer_valid = true;
-        pointer_x = 530.0f;
-        pointer_y = 300.0f;
+        players[0].pointer_valid = true;
+        players[0].pointer_x = 530.0f;
+        players[0].pointer_y = 300.0f;
         if (frame == 0) {
-            target_x = player_x + 10000.0f;
-            target_y = player_y;
+            players[0].target_x = players[0].x + 10000.0f;
+            players[0].target_y = players[0].y;
         }
         camera_yaw_step = (int)((frame / 105u) % 8u);
         camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
 #else
-        ir_t ir;
-        WPAD_IR(WPAD_CHAN_0, &ir);
-        pointer_valid = ir.valid;
-        if (pointer_valid) {
-            pointer_x = ir.x;
-            pointer_y = ir.y;
-            if (buttons_down & WPAD_BUTTON_A) {
-                const float pointer_dx = pointer_x - SCREEN_W * 0.5f;
-                const float pointer_dy = pointer_y - 300.0f;
-                const float yaw = camera_yaw_rad;
-                target_x = camera_game_x + pointer_dx * cosf(yaw) + pointer_dy * sinf(yaw);
-                target_y = camera_game_y - pointer_dx * sinf(yaw) + pointer_dy * cosf(yaw);
-            }
-        }
-        if (buttons_down & WPAD_BUTTON_PLUS) {
-            camera_yaw_step = (camera_yaw_step + 1) & 7;
-            camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
-        }
-        if (buttons_down & WPAD_BUTTON_MINUS) {
-            camera_yaw_step = (camera_yaw_step + 7) & 7;
-            camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
-        }
-        if (buttons_down & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) {
-            survival.selected = 1 - survival.selected;
-        }
-        if (buttons_down & WPAD_BUTTON_B) {
-            CapsuleCollider pickup_capsule = make_capsule(
-                player_x, player_y, player_facing_x, player_facing_y, 12, 12);
-            bool picked_up = false;
-            for (int i = 0; i < 8; ++i) {
-                if (!dropped_items[i].active) continue;
-                AabbCollider item_box = {
-                    dropped_items[i].x - 8, dropped_items[i].y - 8,
-                    dropped_items[i].x + 8, dropped_items[i].y + 8
-                };
-                if (capsule_aabb_overlap(&pickup_capsule, &item_box)) {
-                    if (dropped_items[i].type == 0) ++survival.wood;
-                    else ++survival.meat;
-                    dropped_items[i].active = false;
-                    picked_up = true;
-                    audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
-                    break;
-                }
-            }
-            if (!picked_up) {
-                interact(player_x, player_y, trees, 3, rabbits, 2,
-                         &wolf, &big_wolf, &survival, &audio, frame);
-            }
-        }
-        if ((buttons_down & WPAD_BUTTON_UP) && survival.selected == 1 && survival.meat > 0) {
-            --survival.meat;
-            survival.stamina = clampf(survival.stamina + 35.0f, 0.0f, 100.0f);
-            audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
-        }
-        if (buttons_down & WPAD_BUTTON_DOWN) {
-            const bool can_drop = (survival.selected == 0 && survival.wood > 0)
-                || (survival.selected == 1 && survival.meat > 0);
-            if (can_drop) {
-                for (int i = 0; i < 8; ++i) {
-                    if (!dropped_items[i].active) {
-                        dropped_items[i] = (DroppedItem) {
-                            player_x + player_facing_x * 24.0f,
-                            player_y + player_facing_y * 24.0f,
-                            survival.selected, true
-                        };
-                        if (survival.selected == 0) --survival.wood;
-                        else --survival.meat;
-                        audio_trigger_sfx(&audio, AUDIO_SFX_KNOCK);
-                        break;
-                    }
-                }
-            }
-        }
-#endif
-
-        audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
-
-        const float old_player_x = player_x;
-        const float old_player_y = player_y;
-        const float facing_dx = target_x - player_x;
-        const float facing_dy = target_y - player_y;
-        const float facing_length = sqrtf(facing_dx * facing_dx + facing_dy * facing_dy);
-        if (facing_length > 0.01f) {
-            player_facing_x = facing_dx / facing_length;
-            player_facing_y = facing_dy / facing_length;
-        }
-        const bool moving = move_toward(&player_x, &player_y, target_x, target_y,
-                                        survival.stamina > 0.0f ? 2.5f : 1.0f);
-#if !SMOKE_TEST
-        const CapsuleCollider player_collider = make_capsule(
-            player_x, player_y, player_facing_x, player_facing_y, 7, 9);
-        if (fixed_collision(&player_collider, trees, 3, rabbits, 2, &wolf, &big_wolf)
-            || procedural_collision(&player_collider, player_x, player_y, frame)) {
-            player_x = old_player_x;
-            player_y = old_player_y;
-        }
-#endif
-        if (moving) survival.stamina = clampf(survival.stamina - 0.025f, 0.0f, 100.0f);
-        else survival.stamina = clampf(survival.stamina + 0.012f, 0.0f, 100.0f);
-
-        players[0].x = player_x;
-        players[0].y = player_y;
-        players[0].target_x = target_x;
-        players[0].target_y = target_y;
-        players[0].facing_x = player_facing_x;
-        players[0].facing_y = player_facing_y;
-        players[0].pointer_x = pointer_x;
-        players[0].pointer_y = pointer_y;
-        players[0].pointer_valid = pointer_valid;
-        players[0].survival = survival;
-
-#if !SMOKE_TEST
-        for (int i = 1; i < MAX_PLAYERS; ++i) {
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
             unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
             ir_t p_ir;
@@ -869,15 +757,92 @@ int main(int argc, char **argv) {
                 if (p_down & WPAD_BUTTON_A) {
                     const float dx = p_ir.x - SCREEN_W * 0.5f;
                     const float dy = p_ir.y - 300.0f;
-                    players[i].target_x = camera_game_x + dx * cosf(camera_yaw_rad) + dy * sinf(camera_yaw_rad);
-                    players[i].target_y = camera_game_y - dx * sinf(camera_yaw_rad) + dy * cosf(camera_yaw_rad);
+                    const float yaw = camera_yaw_rad;
+                    players[i].target_x = camera_game_x + dx * cosf(yaw) + dy * sinf(yaw);
+                    players[i].target_y = camera_game_y - dx * sinf(yaw) + dy * cosf(yaw);
                 }
             }
+            if (i == 0) {
+                if (p_down & WPAD_BUTTON_PLUS) {
+                    camera_yaw_step = (camera_yaw_step + 1) & 7;
+                    camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+                }
+                if (p_down & WPAD_BUTTON_MINUS) {
+                    camera_yaw_step = (camera_yaw_step + 7) & 7;
+                    camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+                }
+            }
+            if (p_down & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) {
+                players[i].survival.selected = 1 - players[i].survival.selected;
+            }
+            if (p_down & WPAD_BUTTON_B) {
+                CapsuleCollider pickup_capsule = make_capsule(
+                    players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 12, 12);
+                bool picked_up = false;
+                for (int d = 0; d < 8; ++d) {
+                    if (!dropped_items[d].active) continue;
+                    AabbCollider item_box = {
+                        dropped_items[d].x - 8, dropped_items[d].y - 8,
+                        dropped_items[d].x + 8, dropped_items[d].y + 8
+                    };
+                    if (capsule_aabb_overlap(&pickup_capsule, &item_box)) {
+                        if (dropped_items[d].type == 0) ++players[i].survival.wood;
+                        else ++players[i].survival.meat;
+                        dropped_items[d].active = false;
+                        picked_up = true;
+                        audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
+                        break;
+                    }
+                }
+                if (!picked_up) {
+                    interact(players[i].x, players[i].y, trees, 3, rabbits, 2,
+                             &wolf, &big_wolf, &players[i].survival, &audio, frame);
+                }
+            }
+            if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
+                --players[i].survival.meat;
+                players[i].survival.stamina = clampf(players[i].survival.stamina + 35.0f, 0.0f, 100.0f);
+                audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
+            }
+            if (p_down & WPAD_BUTTON_DOWN) {
+                const bool can_drop = (players[i].survival.selected == 0 && players[i].survival.wood > 0)
+                    || (players[i].survival.selected == 1 && players[i].survival.meat > 0);
+                if (can_drop) {
+                    for (int d = 0; d < 8; ++d) {
+                        if (!dropped_items[d].active) {
+                            dropped_items[d] = (DroppedItem) {
+                                players[i].x + players[i].facing_x * 24.0f,
+                                players[i].y + players[i].facing_y * 24.0f,
+                                players[i].survival.selected, true
+                            };
+                            if (players[i].survival.selected == 0) --players[i].survival.wood;
+                            else --players[i].survival.meat;
+                            audio_trigger_sfx(&audio, AUDIO_SFX_KNOCK);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+#endif
+
+        audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
+
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
             const float old_px = players[i].x;
             const float old_py = players[i].y;
+            const float facing_dx = players[i].target_x - players[i].x;
+            const float facing_dy = players[i].target_y - players[i].y;
+            const float facing_length = sqrtf(facing_dx * facing_dx + facing_dy * facing_dy);
+            if (facing_length > 0.01f) {
+                players[i].facing_x = facing_dx / facing_length;
+                players[i].facing_y = facing_dy / facing_length;
+            }
             const bool p_moving = move_toward(&players[i].x, &players[i].y,
                                               players[i].target_x, players[i].target_y,
                                               players[i].survival.stamina > 0.0f ? 2.5f : 1.0f);
+#if !SMOKE_TEST
             const CapsuleCollider p_col = make_capsule(
                 players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 7, 9);
             if (fixed_collision(&p_col, trees, 3, rabbits, 2, &wolf, &big_wolf)
@@ -885,27 +850,33 @@ int main(int argc, char **argv) {
                 players[i].x = old_px;
                 players[i].y = old_py;
             }
+#endif
             if (p_moving) players[i].survival.stamina = clampf(players[i].survival.stamina - 0.025f, 0.0f, 100.0f);
             else players[i].survival.stamina = clampf(players[i].survival.stamina + 0.012f, 0.0f, 100.0f);
         }
-#endif
 
         update_multiplayer_camera(players, &mp_cam);
         camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
         camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
         survival.fire_fuel = clampf(survival.fire_fuel - 0.004f, 0.0f, 100.0f);
-        if (survival.fire_fuel > 0.0f &&
-            distance_between(player_x, player_y, 320.0f, 305.0f) < 90.0f) {
-            survival.health = clampf(survival.health + 0.025f, 0.0f, 100.0f);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
+            if (survival.fire_fuel > 0.0f &&
+                distance_between(players[i].x, players[i].y, 320.0f, 305.0f) < 90.0f) {
+                players[i].survival.health = clampf(players[i].survival.health + 0.025f, 0.0f, 100.0f);
+            }
         }
 
         rabbits[0].x += rabbit_direction * 0.35f;
         rabbits[1].x -= rabbit_direction * 0.25f;
         if (rabbits[0].x > 525.0f || rabbits[0].x < 405.0f) rabbit_direction *= -1.0f;
 
-        update_wolf(&wolf, player_x, player_y, 0.45f, &survival, frame);
-        update_wolf(&big_wolf, player_x, player_y, 0.7f, &survival, frame);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
+            update_wolf(&wolf, players[i].x, players[i].y, 0.45f, &players[i].survival, frame);
+            update_wolf(&big_wolf, players[i].x, players[i].y, 0.7f, &players[i].survival, frame);
+        }
 
         static const unsigned int skies[4] = {0xA85D3AFF,0x4C8EC4FF,0x7C4263FF,0x07101FFF};
         static const unsigned int grounds[4] = {0x425A35FF,0x386B3CFF,0x4F4932FF,0x16251DFF};
@@ -935,9 +906,9 @@ int main(int argc, char **argv) {
                             fire_pulse * survival.fire_fuel / 100.0f,
                             0xFF7424FF);
 
-        draw_procedural_chunks(player_x, player_y, frame, grounds[phase]);
+        draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y, frame, grounds[phase]);
 
-        draw_target(target_x, target_y);
+        draw_target(players[0].target_x, players[0].target_y);
         for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
         for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
         draw_wolf(&wolf, false);
@@ -951,20 +922,33 @@ int main(int argc, char **argv) {
                      dropped_items[i].type == 0 ? 0.28f : 0.42f,
                      dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF);
         }
-        draw_capsule(player_x, player_y, 0x00FFFFFF);
-        for (int i = 1; i < MAX_PLAYERS; ++i) {
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active) {
                 draw_capsule(players[i].x, players[i].y, players[i].color);
             }
         }
 
         GRRLIB_2dMode();
-        if (pointer_valid) draw_pointer(pointer_x, pointer_y);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (players[i].active && players[i].pointer_valid) {
+                draw_pointer(players[i].pointer_x, players[i].pointer_y);
+            }
+        }
         draw_pip_overlay(players, &mp_cam);
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
-        draw_bar(12, 40, 120, survival.health, 0xE43B44FF);
-        draw_bar(12, 53, 120, survival.stamina, 0xE6CC38FF);
+        draw_bar(12, 40, 120, players[0].survival.health, 0xE43B44FF);
+        draw_bar(12, 53, 120, players[0].survival.stamina, 0xE6CC38FF);
         draw_bar(12, 66, 120, survival.fire_fuel, 0xFF7A1AFF);
+
+        for (int i = 1; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
+            const float hud_y = 84.0f + (float)(i - 1) * 18.0f;
+            char p_label[16];
+            snprintf(p_label, sizeof(p_label), "P%d W%d M%d", i + 1,
+                     players[i].survival.wood, players[i].survival.meat);
+            draw_text(p_label, 12, hud_y, 1, players[i].color);
+            draw_bar(96, hud_y, 64, players[i].survival.health, 0xE43B44FF);
+        }
 
         static const char *phase_names[4] = {"DAWN","DAY","DUSK","NIGHT"};
         draw_text(phase_names[phase], 270, 15, 3, 0xFFFFFFFF);
@@ -973,10 +957,10 @@ int main(int argc, char **argv) {
         }
 
         char inventory[24];
-        snprintf(inventory, sizeof(inventory), "WOOD %d", survival.wood);
-        draw_text(inventory, 470, 15, 2, survival.selected == 0 ? 0xFFD34EFF : 0xFFFFFFFF);
-        snprintf(inventory, sizeof(inventory), "MEAT %d", survival.meat);
-        draw_text(inventory, 470, 35, 2, survival.selected == 1 ? 0xFFD34EFF : 0xFFFFFFFF);
+        snprintf(inventory, sizeof(inventory), "WOOD %d", players[0].survival.wood);
+        draw_text(inventory, 470, 15, 2, players[0].survival.selected == 0 ? 0xFFD34EFF : 0xFFFFFFFF);
+        snprintf(inventory, sizeof(inventory), "MEAT %d", players[0].survival.meat);
+        draw_text(inventory, 470, 35, 2, players[0].survival.selected == 1 ? 0xFFD34EFF : 0xFFFFFFFF);
 
         GRRLIB_Render();
         ++frame;
