@@ -28,7 +28,7 @@
 /* Death-whistle tracks: raw 44.1 kHz mono s16le, embedded with .incbin. */
 #define DEATH_TRACKS_ENABLED 1
 /* Set to 1 to restore sound effects, voice cues, ambience, and Wiimote speaker. */
-#define AUDIO_SFX_ENABLED 0
+#define AUDIO_SFX_ENABLED 1
 /* Ambient fire and weather bed. Rebuilt at most every 2 s, or when its level changes. */
 #define AUDIO_AMBIENT_ENABLED 1
 #define AUDIO_AMBIENT_REBUILD_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
@@ -419,7 +419,9 @@ void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t 
         uint32_t rng = seed ? seed : (0x9E3779B9u ^ state->frame);
         const float jitter = (float)(lcg_next(&rng) & 0xFFFFu) / 65535.0f;
         const float vol_scale = 0.20f + 0.80f * jitter; /* up to 80% differential */
-        const int vol = (int)(220.0f * vol_scale);
+        /* Slash is quieter than the other effects. */
+        const float sfx_gain = (sfx == AUDIO_SFX_SLASH) ? 0.55f : 1.0f;
+        const int vol = (int)(220.0f * vol_scale * sfx_gain);
         const bool use_rev = allow_reverse
             && (sfx == AUDIO_SFX_SLASH || sfx == AUDIO_SFX_KNOCK || sfx == AUDIO_SFX_CRAFT)
             && s_sfx_rev_pcm[sfx]

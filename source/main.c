@@ -2186,6 +2186,10 @@ static void update_wolf_ai(Entity *w, bool is_big,
     }
 }
 
+/* Minimum time between swings/chops per player (45 frames = 0.75 s at 60 fps). */
+#define SWING_COOLDOWN_FRAMES 45u
+static uint32_t s_swing_ready_frame[MAX_PLAYERS];
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -2660,7 +2664,8 @@ int main(int argc, char **argv) {
                         break;
                     }
                 }
-                if (!picked_up) {
+                if (!picked_up && frame >= s_swing_ready_frame[i]) {
+                    s_swing_ready_frame[i] = frame + SWING_COOLDOWN_FRAMES;
                     Survival slot_view = players[i].survival;
                     slot_view.fire_fuel = communal_fire_fuel;
                     interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
