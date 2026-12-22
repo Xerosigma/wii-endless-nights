@@ -36,6 +36,34 @@ typedef struct {
     int selected;
 } Survival;
 
+typedef struct {
+    float ax;
+    float ay;
+    float bx;
+    float by;
+    float radius;
+} CapsuleCollider;
+
+typedef struct {
+    float x;
+    float y;
+    float radius;
+} CircleCollider;
+
+typedef struct {
+    float min_x;
+    float min_y;
+    float max_x;
+    float max_y;
+} AabbCollider;
+
+typedef struct {
+    float x;
+    float y;
+    int type;
+    bool active;
+} DroppedItem;
+
 static const unsigned char *glyph_rows(char c) {
     static const unsigned char glyphs[][7] = {
         {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
@@ -88,6 +116,60 @@ static float clampf(float value, float minimum, float maximum) {
     if (value < minimum) return minimum;
     if (value > maximum) return maximum;
     return value;
+}
+
+static float point_segment_distance(float px, float py, const CapsuleCollider *capsule) {
+    const float dx = capsule->bx - capsule->ax;
+    const float dy = capsule->by - capsule->ay;
+    const float length_sq = dx * dx + dy * dy;
+    float t = 0.0f;
+    if (length_sq > 0.0f) {
+        t = ((px - capsule->ax) * dx + (py - capsule->ay) * dy) / length_sq;
+        t = clampf(t, 0.0f, 1.0f);
+    }
+    const float closest_x = capsule->ax + dx * t;
+    const float closest_y = capsule->ay + dy * t;
+    return distance_between(px, py, closest_x, closest_y);
+}
+
+static bool capsule_circle_overlap(const CapsuleCollider *capsule,
+                                   const CircleCollider *circle) {
+    return point_segment_distance(circle->x, circle->y, capsule)
+        < capsule->radius + circle->radius;
+}
+
+static bool capsule_capsule_overlap(const CapsuleCollider *a,
+                                    const CapsuleCollider *b) {
+    const float radius = a->radius + b->radius;
+    return point_segment_distance(a->ax, a->ay, b) < radius
+        || point_segment_distance(a->bx, a->by, b) < radius
+        || point_segment_distance(b->ax, b->ay, a) < radius
+        || point_segment_distance(b->bx, b->by, a) < radius;
+}
+
+static bool capsule_aabb_overlap(const CapsuleCollider *capsule,
+                                 const AabbCollider *box) {
+    const float center_x = (capsule->ax + capsule->bx) * 0.5f;
+    const float center_y = (capsule->ay + capsule->by) * 0.5f;
+    const float closest_x = clampf(center_x, box->min_x, box->max_x);
+    const float closest_y = clampf(center_y, box->min_y, box->max_y);
+    return distance_between(center_x, center_y, closest_x, closest_y) < capsule->radius;
+}
+
+static CapsuleCollider make_capsule(float x, float y, float facing_x,
+                                    float facing_y, float half_length, float radius) {
+    const float length = sqrtf(facing_x * facing_x + facing_y * facing_y);
+    if (length > 0.0f) {
+        facing_x /= length;
+        facing_y /= length;
+    } else {
+        facing_x = 1.0f;
+        facing_y = 0.0f;
+    }
+    return (CapsuleCollider) {
+        x - facing_x * half_length, y - facing_y * half_length,
+        x + facing_x * half_length, y + facing_y * half_length, radius
+    };
 }
 
 static bool move_toward(float *x, float *y, float target_x, float target_y, float speed) {
@@ -203,6 +285,69 @@ static uint32_t chunk_hash(int chunk_x, int chunk_y, uint32_t salt) {
 
 static float hash_unit(int chunk_x, int chunk_y, uint32_t salt) {
     return (float)(chunk_hash(chunk_x, chunk_y, salt) & 0xffffu) / 65535.0f;
+}
+
+static bool procedural_collision(const CapsuleCollider *player,
+                                 float player_x, float player_y, unsigned int frame) {
+    const int center_x = (int)floorf(player_x / CHUNK_SIZE);
+    const int center_y = (int)floorf(player_y / CHUNK_SIZE);
+    for (int cy = center_y - 1; cy <= center_y + 1; ++cy) {
+        for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
+            const float origin_x = (float)cx * CHUNK_SIZE;
+            const float origin_y = (float)cy * CHUNK_SIZE;
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                CircleCollider tree = {
+                    origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
+                    origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
+                    14.0f
+                };
+                if (distance_between(tree.x, tree.y, 320.0f, 350.0f) > 115.0f
+                    && capsule_circle_overlap(player, &tree)) return true;
+            }
+            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u) {
+                const float rabbit_x = origin_x + 30.0f
+                    + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
+                    + sinf((float)frame * 0.025f + (float)cx) * 12.0f;
+                const float rabbit_y = origin_y + 30.0f
+                    + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f);
+                CapsuleCollider rabbit = make_capsule(rabbit_x, rabbit_y, 1, 0, 9, 7);
+                if (capsule_capsule_overlap(player, &rabbit)) return true;
+            }
+            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u) {
+                const float angle = hash_unit(cx, cy, 33u) * 6.2831853f;
+                const float wolf_x = origin_x + 36.0f
+                    + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f);
+                const float wolf_y = origin_y + 36.0f
+                    + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f);
+                CapsuleCollider wolf = make_capsule(wolf_x, wolf_y,
+                    cosf(angle), sinf(angle), 15, 9);
+                if (capsule_capsule_overlap(player, &wolf)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool fixed_collision(const CapsuleCollider *player, Entity *trees, int tree_count,
+                            Entity *rabbits, int rabbit_count, Entity *wolf,
+                            Entity *big_wolf) {
+    for (int i = 0; i < tree_count; ++i) {
+        CircleCollider tree = {trees[i].x, trees[i].y, 14.0f};
+        if (trees[i].active && capsule_circle_overlap(player, &tree)) return true;
+    }
+    for (int i = 0; i < rabbit_count; ++i) {
+        CapsuleCollider animal = make_capsule(rabbits[i].x, rabbits[i].y, 1, 0, 9, 7);
+        if (rabbits[i].active && capsule_capsule_overlap(player, &animal)) return true;
+    }
+    if (wolf->active) {
+        CapsuleCollider animal = make_capsule(wolf->x, wolf->y, 1, 0, 15, 9);
+        if (capsule_capsule_overlap(player, &animal)) return true;
+    }
+    if (big_wolf->active) {
+        CapsuleCollider animal = make_capsule(big_wolf->x, big_wolf->y, 1, 0, 22, 13);
+        if (capsule_capsule_overlap(player, &animal)) return true;
+    }
+    return false;
 }
 
 static void draw_procedural_chunks(float player_x, float player_y,
@@ -327,7 +472,10 @@ int main(int argc, char **argv) {
     Entity rabbits[2] = {{455,410,true}, {245,350,true}};
     Entity wolf = {585,400,true};
     Entity big_wolf = {45,260,false};
+    DroppedItem dropped_items[8] = {{0}};
     float rabbit_direction = 1.0f;
+    float player_facing_x = 1.0f;
+    float player_facing_y = 0.0f;
 
     while (SYS_MainLoop()) {
         WPAD_ScanPads();
@@ -372,20 +520,72 @@ int main(int argc, char **argv) {
             survival.selected = 1 - survival.selected;
         }
         if (buttons_down & WPAD_BUTTON_B) {
-            interact(player_x, player_y, trees, 3, rabbits, 2, &wolf, &big_wolf, &survival);
+            CapsuleCollider pickup_capsule = make_capsule(
+                player_x, player_y, player_facing_x, player_facing_y, 12, 12);
+            bool picked_up = false;
+            for (int i = 0; i < 8; ++i) {
+                if (!dropped_items[i].active) continue;
+                AabbCollider item_box = {
+                    dropped_items[i].x - 8, dropped_items[i].y - 8,
+                    dropped_items[i].x + 8, dropped_items[i].y + 8
+                };
+                if (capsule_aabb_overlap(&pickup_capsule, &item_box)) {
+                    if (dropped_items[i].type == 0) ++survival.wood;
+                    else ++survival.meat;
+                    dropped_items[i].active = false;
+                    picked_up = true;
+                    break;
+                }
+            }
+            if (!picked_up) {
+                interact(player_x, player_y, trees, 3, rabbits, 2,
+                         &wolf, &big_wolf, &survival);
+            }
         }
         if ((buttons_down & WPAD_BUTTON_UP) && survival.selected == 1 && survival.meat > 0) {
             --survival.meat;
             survival.stamina = clampf(survival.stamina + 35.0f, 0.0f, 100.0f);
         }
         if (buttons_down & WPAD_BUTTON_DOWN) {
-            if (survival.selected == 0 && survival.wood > 0) --survival.wood;
-            if (survival.selected == 1 && survival.meat > 0) --survival.meat;
+            const bool can_drop = (survival.selected == 0 && survival.wood > 0)
+                || (survival.selected == 1 && survival.meat > 0);
+            if (can_drop) {
+                for (int i = 0; i < 8; ++i) {
+                    if (!dropped_items[i].active) {
+                        dropped_items[i] = (DroppedItem) {
+                            player_x + player_facing_x * 24.0f,
+                            player_y + player_facing_y * 24.0f,
+                            survival.selected, true
+                        };
+                        if (survival.selected == 0) --survival.wood;
+                        else --survival.meat;
+                        break;
+                    }
+                }
+            }
         }
 #endif
 
+        const float old_player_x = player_x;
+        const float old_player_y = player_y;
+        const float facing_dx = target_x - player_x;
+        const float facing_dy = target_y - player_y;
+        const float facing_length = sqrtf(facing_dx * facing_dx + facing_dy * facing_dy);
+        if (facing_length > 0.01f) {
+            player_facing_x = facing_dx / facing_length;
+            player_facing_y = facing_dy / facing_length;
+        }
         const bool moving = move_toward(&player_x, &player_y, target_x, target_y,
                                         survival.stamina > 0.0f ? 2.5f : 1.0f);
+#if !SMOKE_TEST
+        const CapsuleCollider player_collider = make_capsule(
+            player_x, player_y, player_facing_x, player_facing_y, 7, 9);
+        if (fixed_collision(&player_collider, trees, 3, rabbits, 2, &wolf, &big_wolf)
+            || procedural_collision(&player_collider, player_x, player_y, frame)) {
+            player_x = old_player_x;
+            player_y = old_player_y;
+        }
+#endif
         if (moving) survival.stamina = clampf(survival.stamina - 0.025f, 0.0f, 100.0f);
         else survival.stamina = clampf(survival.stamina + 0.012f, 0.0f, 100.0f);
         camera_game_x = player_x;
@@ -421,8 +621,13 @@ int main(int argc, char **argv) {
         GRRLIB_SetLightAmbient(ambient[phase]);
         GRRLIB_SetLightDiff(0, (guVector){-5.0f, 10.0f, 7.0f},
                             30.0f, 1.0f, phase == 3 ? 0x7890C0FF : 0xFFF2D0FF);
-        GRRLIB_SetLightDiff(1, (guVector){0.0f, 2.0f, world_z(305.0f)},
-                            8.0f, survival.fire_fuel / 100.0f, 0xFF7A24FF);
+        const float fire_pulse = survival.fire_fuel > 0.0f
+            ? 0.72f + 0.18f * sinf((float)frame * 0.14f) : 0.0f;
+        GRRLIB_SetLightDiff(1,
+                            (guVector){world_x(320.0f), 1.6f, world_z(305.0f)},
+                            9.0f + survival.fire_fuel * 0.04f,
+                            fire_pulse * survival.fire_fuel / 100.0f,
+                            0xFF7424FF);
 
         draw_procedural_chunks(player_x, player_y, frame, grounds[phase]);
 
@@ -432,6 +637,14 @@ int main(int argc, char **argv) {
         draw_wolf(&wolf, false);
         draw_wolf(&big_wolf, true);
         draw_fire(320.0f, 305.0f, survival.fire_fuel);
+        for (int i = 0; i < 8; ++i) {
+            if (!dropped_items[i].active) continue;
+            draw_box(dropped_items[i].x, dropped_items[i].y, 0.14f,
+                     dropped_items[i].type == 0 ? 0.55f : 0.42f,
+                     0.24f,
+                     dropped_items[i].type == 0 ? 0.28f : 0.42f,
+                     dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF);
+        }
         draw_capsule(player_x, player_y, 0x00FFFFFF);
 
         GRRLIB_2dMode();
