@@ -109,22 +109,32 @@ static void move_away(float *x, float *y, float danger_x, float danger_y, float 
     }
 }
 
+static float world_x(float screen_x) {
+    return (screen_x - 320.0f) / 28.0f;
+}
+
+static float world_z(float screen_y) {
+    return (screen_y - 350.0f) / 28.0f;
+}
+
+static void draw_box(float screen_x, float screen_y, float elevation,
+                     float width, float height, float depth, unsigned int color) {
+    GRRLIB_ObjectView(world_x(screen_x), elevation, world_z(screen_y),
+                      0, 0, 0, width, height, depth);
+    GRRLIB_DrawCube(1.0f, true, color);
+}
+
 static void draw_capsule(float x, float y, unsigned int color) {
-    GRRLIB_Rectangle(x - 12, y - 18, 24, 36, color, true);
-    GRRLIB_Rectangle(x - 9, y - 22, 18, 4, color, true);
-    GRRLIB_Rectangle(x - 9, y + 18, 18, 4, color, true);
+    const float wx = world_x(x);
+    const float wz = world_z(y);
+    GRRLIB_ObjectView(wx, 0.65f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_DrawCylinder(0.28f, 0.8f, 12, true, color);
+    GRRLIB_ObjectView(wx, 1.45f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_DrawSphere(0.28f, 8, 8, true, color);
 }
 
 static void draw_target(float x, float y) {
-    const unsigned int color = 0xFFD34EFF;
-    GRRLIB_Rectangle(x - 12, y - 12, 8, 2, color, true);
-    GRRLIB_Rectangle(x - 12, y - 12, 2, 8, color, true);
-    GRRLIB_Rectangle(x + 4, y - 12, 8, 2, color, true);
-    GRRLIB_Rectangle(x + 10, y - 12, 2, 8, color, true);
-    GRRLIB_Rectangle(x - 12, y + 10, 8, 2, color, true);
-    GRRLIB_Rectangle(x - 12, y + 4, 2, 8, color, true);
-    GRRLIB_Rectangle(x + 4, y + 10, 8, 2, color, true);
-    GRRLIB_Rectangle(x + 10, y + 4, 2, 8, color, true);
+    draw_box(x, y, 0.035f, 0.7f, 0.05f, 0.7f, 0xFFD34EFF);
 }
 
 static void draw_pointer(float x, float y) {
@@ -133,39 +143,45 @@ static void draw_pointer(float x, float y) {
 }
 
 static void draw_tree(const Entity *tree) {
+    const float wx = world_x(tree->x);
+    const float wz = world_z(tree->y);
     if (!tree->active) {
-        GRRLIB_Rectangle(tree->x - 9, tree->y + 9, 18, 8, 0x75401FFF, true);
+        GRRLIB_ObjectView(wx, 0.16f, wz, 0, 0, 0, 1, 1, 1);
+        GRRLIB_DrawCylinder(0.26f, 0.3f, 10, true, 0x75401FFF);
         return;
     }
-    GRRLIB_Rectangle(tree->x - 8, tree->y - 7, 16, 32, 0x75401FFF, true);
-    GRRLIB_Rectangle(tree->x - 24, tree->y - 35, 48, 30, 0x28733CFF, true);
-    GRRLIB_Rectangle(tree->x - 18, tree->y - 45, 36, 12, 0x318C49FF, true);
+    GRRLIB_ObjectView(wx, 0.75f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_DrawCylinder(0.22f, 1.5f, 10, true, 0x75401FFF);
+    GRRLIB_ObjectView(wx, 1.8f, wz, 0, 0, 0, 1.0f, 0.85f, 1.0f);
+    GRRLIB_DrawSphere(0.8f, 10, 10, true, 0x318C49FF);
 }
 
 static void draw_rabbit(const Entity *rabbit) {
     if (!rabbit->active) return;
-    GRRLIB_Rectangle(rabbit->x - 7, rabbit->y - 6, 14, 12, 0x8B5A2BFF, true);
-    GRRLIB_Rectangle(rabbit->x - 5, rabbit->y - 13, 3, 8, 0x8B5A2BFF, true);
-    GRRLIB_Rectangle(rabbit->x + 2, rabbit->y - 13, 3, 8, 0x8B5A2BFF, true);
+    draw_box(rabbit->x, rabbit->y, 0.24f, 0.42f, 0.38f, 0.55f, 0x8B5A2BFF);
+    draw_box(rabbit->x - 4, rabbit->y - 2, 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
+    draw_box(rabbit->x + 4, rabbit->y - 2, 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
 }
 
 static void draw_wolf(const Entity *wolf, bool big) {
     if (!wolf->active) return;
-    const float width = big ? 40.0f : 28.0f;
-    const float height = big ? 22.0f : 16.0f;
-    GRRLIB_Rectangle(wolf->x - width * 0.5f, wolf->y - height * 0.5f,
-                     width, height, big ? 0x30343BFF : 0x777D85FF, true);
+    const float scale = big ? 1.45f : 1.0f;
+    draw_box(wolf->x, wolf->y, 0.38f * scale,
+             0.95f * scale, 0.58f * scale, 1.35f * scale,
+             big ? 0x30343BFF : 0x777D85FF);
+    draw_box(wolf->x, wolf->y - 18, 0.48f * scale,
+             0.62f * scale, 0.55f * scale, 0.55f * scale,
+             big ? 0x30343BFF : 0x777D85FF);
 }
 
 static void draw_fire(float x, float y, float fuel) {
-    const float glow = 35.0f + fuel * 0.6f;
-    const unsigned int alpha = (unsigned int)(35.0f + fuel * 0.8f);
-    GRRLIB_Rectangle(x - glow, y - glow, glow * 2.0f, glow * 2.0f,
-                     0xFF8A0000 | (alpha > 115 ? 115 : alpha), true);
-    GRRLIB_Rectangle(x - 22, y + 13, 44, 7, 0x6B3519FF, true);
+    draw_box(x, y, 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF);
+    draw_box(x, y, 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF);
     if (fuel > 0.0f) {
-        GRRLIB_Rectangle(x - 13, y - 18, 26, 34, 0xFF5A16FF, true);
-        GRRLIB_Rectangle(x - 7, y - 29, 14, 31, 0xFFD34EFF, true);
+        GRRLIB_ObjectView(world_x(x), 0.62f, world_z(y), 0, 0, 0, 1, 1, 1);
+        GRRLIB_DrawCone(0.42f, 1.15f, 12, true, 0xFF5A16FF);
+        GRRLIB_ObjectView(world_x(x), 0.70f, world_z(y), 0, 0, 0, 1, 1, 1);
+        GRRLIB_DrawCone(0.22f, 0.78f, 10, true, 0xFFD34EFF);
     }
 }
 
@@ -336,17 +352,31 @@ int main(int argc, char **argv) {
         const unsigned int sky = skies[phase];
         GRRLIB_SetBackgroundColour((sky >> 24) & 255, (sky >> 16) & 255,
                                    (sky >> 8) & 255, 255);
-        GRRLIB_Rectangle(0, GROUND_TOP, SCREEN_W, SCREEN_H - GROUND_TOP, grounds[phase], true);
 
+        GRRLIB_Camera3dSettings(10.5f, 11.5f, 13.5f, 0, 1, 0, 0, 0.5f, 0);
+        GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
+        static const unsigned int ambient[4] = {
+            0x70483AFF, 0x555B55FF, 0x593848FF, 0x15192AFF
+        };
+        GRRLIB_SetLightAmbient(ambient[phase]);
+        GRRLIB_SetLightDiff(0, (guVector){-5.0f, 10.0f, 7.0f},
+                            30.0f, 1.0f, phase == 3 ? 0x7890C0FF : 0xFFF2D0FF);
+        GRRLIB_SetLightDiff(1, (guVector){0.0f, 2.0f, world_z(305.0f)},
+                            8.0f, survival.fire_fuel / 100.0f, 0xFF7A24FF);
+
+        GRRLIB_ObjectView(0, -0.35f, 0, 0, 0, 0, 23.0f, 0.5f, 11.0f);
+        GRRLIB_DrawCube(1.0f, true, grounds[phase]);
+
+        draw_target(target_x, target_y);
         for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
         for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
         draw_wolf(&wolf, false);
         draw_wolf(&big_wolf, true);
         draw_fire(320.0f, 305.0f, survival.fire_fuel);
-        draw_target(target_x, target_y);
         draw_capsule(player_x, player_y, 0x00FFFFFF);
-        if (pointer_valid) draw_pointer(pointer_x, pointer_y);
 
+        GRRLIB_2dMode();
+        if (pointer_valid) draw_pointer(pointer_x, pointer_y);
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
         draw_bar(12, 40, 120, survival.health, 0xE43B44FF);
         draw_bar(12, 53, 120, survival.stamina, 0xE6CC38FF);
