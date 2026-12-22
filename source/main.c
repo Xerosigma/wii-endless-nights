@@ -78,6 +78,32 @@ typedef struct {
     bool active;
 } DroppedItem;
 
+typedef struct {
+    int cx;
+    int cy;
+    unsigned char tree_mask;
+    bool rabbit_dead;
+    bool wolf_dead;
+    bool used;
+} ChunkOverride;
+
+#define CHUNK_OVERRIDE_CAPACITY 64
+static ChunkOverride chunk_overrides[CHUNK_OVERRIDE_CAPACITY];
+static int chunk_override_cursor = 0;
+
+static ChunkOverride *find_chunk_override(int cx, int cy, bool create) {
+    for (int i = 0; i < CHUNK_OVERRIDE_CAPACITY; ++i) {
+        if (chunk_overrides[i].used && chunk_overrides[i].cx == cx && chunk_overrides[i].cy == cy) {
+            return &chunk_overrides[i];
+        }
+    }
+    if (!create) return NULL;
+    ChunkOverride *entry = &chunk_overrides[chunk_override_cursor];
+    chunk_override_cursor = (chunk_override_cursor + 1) % CHUNK_OVERRIDE_CAPACITY;
+    *entry = (ChunkOverride){cx, cy, 0u, false, false, true};
+    return entry;
+}
+
 static const unsigned char *glyph_rows(char c) {
     static const unsigned char glyphs[][7] = {
         {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
@@ -309,7 +335,9 @@ static bool procedural_collision(const CapsuleCollider *player,
         for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
+            const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             for (uint32_t slot = 0; slot < 3; ++slot) {
+                if (ov && (ov->tree_mask & (1u << slot))) continue;
                 CircleCollider tree = {
                     origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
                     origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
@@ -318,7 +346,7 @@ static bool procedural_collision(const CapsuleCollider *player,
                 if (distance_between(tree.x, tree.y, 320.0f, 350.0f) > 115.0f
                     && capsule_circle_overlap(player, &tree)) return true;
             }
-            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u) {
+            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
                 const float rabbit_x = origin_x + 30.0f
                     + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
                     + sinf((float)frame * 0.025f + (float)cx) * 12.0f;
@@ -327,7 +355,7 @@ static bool procedural_collision(const CapsuleCollider *player,
                 CapsuleCollider rabbit = make_capsule(rabbit_x, rabbit_y, 1, 0, 9, 7);
                 if (capsule_capsule_overlap(player, &rabbit)) return true;
             }
-            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u) {
+            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
                 const float angle = hash_unit(cx, cy, 33u) * 6.2831853f;
                 const float wolf_x = origin_x + 36.0f
                     + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f);
@@ -373,19 +401,21 @@ static void draw_procedural_chunks(float player_x, float player_y,
         for (int cx = center_x - CHUNK_RADIUS; cx <= center_x + CHUNK_RADIUS; ++cx) {
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
+            const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
                      -0.35f, 8.02f, 0.5f, 8.02f, ground_color);
 
             for (uint32_t slot = 0; slot < 3; ++slot) {
+                const bool harvested = ov && (ov->tree_mask & (1u << slot));
                 Entity tree = {
                     origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
                     origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
-                    true
+                    !harvested
                 };
                 draw_tree(&tree);
             }
 
-            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u) {
+            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
                 Entity rabbit = {
                     origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
                         + sinf((float)frame * 0.025f + (float)cx) * 12.0f,
@@ -395,7 +425,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 draw_rabbit(&rabbit);
             }
 
-            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u) {
+            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
                 Entity roaming_wolf = {
                     origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f),
                     origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f),
@@ -415,7 +445,7 @@ static void draw_bar(float x, float y, float width, float value, unsigned int co
 
 static void interact(float px, float py, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
-                     Survival *survival, AudioEngineState *audio) {
+                     Survival *survival, AudioEngineState *audio, unsigned int frame) {
     for (int i = 0; i < tree_count; ++i) {
         if (trees[i].active && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
             trees[i].active = false;
@@ -449,6 +479,52 @@ static void interact(float px, float py, Entity *trees, int tree_count,
         --survival->wood;
         survival->fire_fuel = clampf(survival->fire_fuel + 35.0f, 0.0f, 100.0f);
         audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
+        return;
+    }
+
+    const int center_x = (int)floorf(px / CHUNK_SIZE);
+    const int center_y = (int)floorf(py / CHUNK_SIZE);
+    for (int cy = center_y - 1; cy <= center_y + 1; ++cy) {
+        for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
+            const float origin_x = (float)cx * CHUNK_SIZE;
+            const float origin_y = (float)cy * CHUNK_SIZE;
+            ChunkOverride *ov = find_chunk_override(cx, cy, false);
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                if (ov && (ov->tree_mask & (1u << slot))) continue;
+                const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
+                const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
+                if (distance_between(px, py, tx, ty) < 50.0f) {
+                    ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
+                    write_ov->tree_mask |= (unsigned char)(1u << slot);
+                    survival->wood += 2;
+                    audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
+                    return;
+                }
+            }
+            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
+                const float rx = origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
+                    + sinf((float)frame * 0.025f + (float)cx) * 12.0f;
+                const float ry = origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f);
+                if (distance_between(px, py, rx, ry) < 45.0f) {
+                    ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
+                    write_ov->rabbit_dead = true;
+                    survival->meat += 1;
+                    audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
+                    return;
+                }
+            }
+            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
+                const float wx = origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f);
+                const float wy = origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f);
+                if (distance_between(px, py, wx, wy) < 48.0f) {
+                    ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
+                    write_ov->wolf_dead = true;
+                    survival->meat += 2;
+                    audio_trigger_sfx(audio, AUDIO_SFX_SNARL);
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -574,7 +650,7 @@ int main(int argc, char **argv) {
             }
             if (!picked_up) {
                 interact(player_x, player_y, trees, 3, rabbits, 2,
-                         &wolf, &big_wolf, &survival, &audio);
+                         &wolf, &big_wolf, &survival, &audio, frame);
             }
         }
         if ((buttons_down & WPAD_BUTTON_UP) && survival.selected == 1 && survival.meat > 0) {
