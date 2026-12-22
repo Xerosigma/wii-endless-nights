@@ -99,6 +99,8 @@ jobs:
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
           mkdir -p screenshots recordings
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
           pulseaudio --start --exit-idle-time=-1 || true
           pactl load-module module-null-sink sink_name=dolphin_sink sink_properties=device.description=DolphinSink || true
           pactl set-default-sink dolphin_sink || true
