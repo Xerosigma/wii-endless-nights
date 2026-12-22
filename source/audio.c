@@ -1,11 +1,26 @@
 #include "audio.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+
+#if defined(HW_RVL) && !defined(SMOKE_TEST)
+#define ENDLESS_NIGHTS_USE_ASND 1
+#include <asndlib.h>
+#else
+#define ENDLESS_NIGHTS_USE_ASND 0
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
+#define AUDIO_MUSIC_VOICE 0
+#define AUDIO_SFX_VOICE_BASE 1
+#define AUDIO_SFX_VOICE_SLOTS 4
+#define AUDIO_MUSIC_CHUNK_SAMPLES 4096u
+#define AUDIO_MAX_SFX_SAMPLES (AUDIO_SAMPLE_RATE * 3u)
+#define AUDIO_MAX_VOICE_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
 
 typedef struct {
     float freq_hz;
@@ -36,6 +51,19 @@ static const AudioSfxSpec k_sfx_specs[AUDIO_SFX_COUNT] = {
     {"slash",   0.42f, 1011u}
 };
 
+static AudioEngineState *s_active_state = NULL;
+static int s_next_sfx_voice = 0;
+
+#if ENDLESS_NIGHTS_USE_ASND
+static int16_t s_music_ring[2][AUDIO_MUSIC_CHUNK_SAMPLES] __attribute__((aligned(32)));
+static int s_music_bank = 0;
+static uint32_t s_music_sample_cursor = 0;
+static int16_t *s_sfx_pcm[AUDIO_SFX_COUNT] = {NULL};
+static size_t s_sfx_samples[AUDIO_SFX_COUNT] = {0};
+static int16_t *s_voice_pcm = NULL;
+static size_t s_voice_samples = 0;
+#endif
+
 static uint32_t lcg_next(uint32_t *state) {
     *state = (uint32_t)((uint64_t)(*state) * 1664525ull + 1013904223ull);
     return *state;
@@ -51,6 +79,60 @@ static float clamp_f(float v, float lo, float hi) {
     return v;
 }
 
+static int16_t sample_melody_cycle(uint32_t sample_index, uint32_t phrase_samples, uint32_t pause_samples) {
+    const uint32_t cycle_samples = phrase_samples * 2u + pause_samples;
+    if (cycle_samples == 0u) return 0;
+
+    const uint32_t pos = sample_index % cycle_samples;
+    if (pos >= phrase_samples * 2u) {
+        return 0; /* 4-bar rest window */
+    }
+
+    const uint32_t phrase_pos = pos % phrase_samples;
+    const double seconds_per_beat = 60.0 / (double)AUDIO_MELODY_BPM;
+    uint32_t accum = 0u;
+    const size_t event_count = sizeof(k_phrase_events) / sizeof(k_phrase_events[0]);
+
+    for (size_t i = 0; i < event_count; ++i) {
+        const uint32_t dur = (uint32_t)((double)k_phrase_events[i].beats * seconds_per_beat * (double)AUDIO_SAMPLE_RATE);
+        if (dur == 0u) continue;
+        if (phrase_pos < accum + dur) {
+            const uint32_t note_sample = phrase_pos - accum;
+            const float main_freq = k_phrase_events[i].freq_hz;
+            const float shadow_freq = main_freq * powf(2.0f, -6.0f / 12.0f);
+            const int16_t lead = audio_sample_karplus_strong(note_sample, main_freq, 153u + (uint32_t)i);
+
+            const uint32_t shadow_offset = dur / 2u;
+            int16_t shadow = 0;
+            if (note_sample >= shadow_offset) {
+                shadow = audio_sample_karplus_strong(note_sample - shadow_offset, shadow_freq, 553u + (uint32_t)i);
+            }
+            const float mixed = clamp_f(((float)lead / 32767.0f) + ((float)shadow / 32767.0f) * 0.25f, -1.0f, 1.0f);
+            return (int16_t)(mixed * 32767.0f);
+        }
+        accum += dur;
+    }
+    return 0;
+}
+
+#if ENDLESS_NIGHTS_USE_ASND
+static void fill_music_chunk(int16_t *dst, uint32_t phrase_samples, uint32_t pause_samples) {
+    for (uint32_t i = 0; i < AUDIO_MUSIC_CHUNK_SAMPLES; ++i) {
+        dst[i] = sample_melody_cycle(s_music_sample_cursor + i, phrase_samples, pause_samples);
+    }
+    s_music_sample_cursor += AUDIO_MUSIC_CHUNK_SAMPLES;
+}
+
+static void music_voice_callback(s32 voice) {
+    (void)voice;
+    if (!s_active_state || !s_active_state->playing || !s_active_state->hardware_ready) return;
+    int16_t *chunk = s_music_ring[s_music_bank];
+    fill_music_chunk(chunk, s_active_state->phrase_samples, s_active_state->pause_samples);
+    s_music_bank ^= 1;
+    ASND_AddVoice(AUDIO_MUSIC_VOICE, (void *)chunk, (s32)(AUDIO_MUSIC_CHUNK_SAMPLES * sizeof(int16_t)));
+}
+#endif
+
 void audio_init(AudioEngineState *state) {
     if (!state) return;
     memset(state, 0, sizeof(*state));
@@ -65,11 +147,64 @@ void audio_init(AudioEngineState *state) {
     state->pause_samples = (uint32_t)((double)AUDIO_PAUSE_MEASURES * 3.0 * seconds_per_beat * (double)AUDIO_SAMPLE_RATE);
     state->cycle_samples = state->phrase_samples * 2u + state->pause_samples;
     state->playing = true;
+    s_active_state = state;
+
+#if ENDLESS_NIGHTS_USE_ASND
+    ASND_Init();
+    ASND_Pause(0);
+
+    for (int i = 0; i < AUDIO_SFX_COUNT; ++i) {
+        s_sfx_pcm[i] = (int16_t *)calloc(AUDIO_MAX_SFX_SAMPLES, sizeof(int16_t));
+        if (s_sfx_pcm[i]) {
+            s_sfx_samples[i] = audio_render_sfx_pcm((AudioSfxId)i, s_sfx_pcm[i], AUDIO_MAX_SFX_SAMPLES);
+        }
+    }
+
+    s_voice_pcm = (int16_t *)calloc(AUDIO_MAX_VOICE_SAMPLES, sizeof(int16_t));
+    s_music_sample_cursor = 0u;
+    s_music_bank = 0;
+    fill_music_chunk(s_music_ring[0], state->phrase_samples, state->pause_samples);
+    fill_music_chunk(s_music_ring[1], state->phrase_samples, state->pause_samples);
+
+    ASND_SetVoice(AUDIO_MUSIC_VOICE, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
+                  (void *)s_music_ring[0], (s32)(AUDIO_MUSIC_CHUNK_SAMPLES * sizeof(int16_t)),
+                  160, 160, music_voice_callback);
+    ASND_AddVoice(AUDIO_MUSIC_VOICE, (void *)s_music_ring[1],
+                  (s32)(AUDIO_MUSIC_CHUNK_SAMPLES * sizeof(int16_t)));
+    state->hardware_ready = true;
+#endif
+}
+
+void audio_shutdown(AudioEngineState *state) {
+#if ENDLESS_NIGHTS_USE_ASND
+    if (state && state->hardware_ready) {
+        ASND_StopVoice(AUDIO_MUSIC_VOICE);
+        for (int i = 0; i < AUDIO_SFX_VOICE_SLOTS; ++i) {
+            ASND_StopVoice(AUDIO_SFX_VOICE_BASE + i);
+        }
+        ASND_Pause(1);
+    }
+    for (int i = 0; i < AUDIO_SFX_COUNT; ++i) {
+        free(s_sfx_pcm[i]);
+        s_sfx_pcm[i] = NULL;
+        s_sfx_samples[i] = 0u;
+    }
+    free(s_voice_pcm);
+    s_voice_pcm = NULL;
+    s_voice_samples = 0u;
+#endif
+    if (state) state->hardware_ready = false;
+    if (s_active_state == state) s_active_state = NULL;
 }
 
 void audio_set_playing(AudioEngineState *state, bool playing) {
     if (!state) return;
     state->playing = playing;
+#if ENDLESS_NIGHTS_USE_ASND
+    if (state->hardware_ready) {
+        ASND_Pause(playing ? 0 : 1);
+    }
+#endif
 }
 
 void audio_tick(AudioEngineState *state, uint32_t frames) {
@@ -89,11 +224,34 @@ void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
     if (!state || sfx < 0 || sfx >= AUDIO_SFX_COUNT) return;
     state->active_sfx_mask |= (1u << (uint32_t)sfx);
     state->sfx_trigger_count[sfx] += 1u;
+
+#if ENDLESS_NIGHTS_USE_ASND
+    if (state->hardware_ready && s_sfx_pcm[sfx] && s_sfx_samples[sfx] > 0u) {
+        const int voice = AUDIO_SFX_VOICE_BASE + (s_next_sfx_voice % AUDIO_SFX_VOICE_SLOTS);
+        s_next_sfx_voice = (s_next_sfx_voice + 1) % AUDIO_SFX_VOICE_SLOTS;
+        ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
+                      (void *)s_sfx_pcm[sfx], (s32)(s_sfx_samples[sfx] * sizeof(int16_t)),
+                      220, 220, NULL);
+    }
+#endif
 }
 
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text) {
     if (!state || !cue_text || cue_text[0] == '\0') return;
     state->voice_utterance_count += 1u;
+
+#if ENDLESS_NIGHTS_USE_ASND
+    if (state->hardware_ready && s_voice_pcm) {
+        s_voice_samples = audio_render_voice_pcm(cue_text, s_voice_pcm, AUDIO_MAX_VOICE_SAMPLES);
+        if (s_voice_samples > 0u) {
+            const int voice = AUDIO_SFX_VOICE_BASE + (s_next_sfx_voice % AUDIO_SFX_VOICE_SLOTS);
+            s_next_sfx_voice = (s_next_sfx_voice + 1) % AUDIO_SFX_VOICE_SLOTS;
+            ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
+                          (void *)s_voice_pcm, (s32)(s_voice_samples * sizeof(int16_t)),
+                          200, 200, NULL);
+        }
+    }
+#endif
 }
 
 int16_t audio_sample_karplus_strong(uint32_t sample_index, float freq_hz, uint32_t seed) {

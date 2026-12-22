@@ -33,6 +33,7 @@ typedef struct {
 
 typedef struct {
     bool playing;
+    bool hardware_ready;
     uint32_t frame;
     uint32_t phrase_index;
     uint32_t phrase_samples;
@@ -44,6 +45,7 @@ typedef struct {
 } AudioEngineState;
 
 void audio_init(AudioEngineState *state);
+void audio_shutdown(AudioEngineState *state);
 void audio_set_playing(AudioEngineState *state, bool playing);
 void audio_tick(AudioEngineState *state, uint32_t frames);
 void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx);
