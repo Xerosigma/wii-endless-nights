@@ -38,7 +38,66 @@
 #define CAMERA_SPLIT_DIST_PX 260.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
-#define RECONNECT_GRACE_FRAMES 600
+#define EVENT_LOG_MAX 5
+#define EVENT_LOG_TTL_FRAMES 240
+
+typedef struct {
+    char text[64];
+    uint32_t color;
+    int ttl;
+    bool active;
+} EventLogEntry;
+
+static EventLogEntry g_event_log[EVENT_LOG_MAX];
+
+static void push_event_log(uint32_t color, const char *text) {
+    for (int i = EVENT_LOG_MAX - 1; i > 0; --i) {
+        g_event_log[i] = g_event_log[i - 1];
+    }
+    snprintf(g_event_log[0].text, sizeof(g_event_log[0].text), "%s", text);
+    g_event_log[0].color = color;
+    g_event_log[0].ttl = EVENT_LOG_TTL_FRAMES;
+    g_event_log[0].active = true;
+}
+
+static void tick_event_log(void) {
+    for (int i = 0; i < EVENT_LOG_MAX; ++i) {
+        if (!g_event_log[i].active) continue;
+        if (--g_event_log[i].ttl <= 0) {
+            g_event_log[i].active = false;
+        }
+    }
+}
+
+static void draw_event_log(float x, float y) {
+    int visible = 0;
+    for (int i = 0; i < EVENT_LOG_MAX; ++i) {
+        if (g_event_log[i].active) ++visible;
+    }
+    if (visible == 0) return;
+
+    const float box_w = 248.0f;
+    const float line_h = 12.0f;
+    const float box_h = (float)visible * line_h + 6.0f;
+    draw_rect(x, y, box_w, box_h, 0x0E141CA8);
+
+    float row_y = y + 4.0f;
+    for (int i = 0; i < EVENT_LOG_MAX; ++i) {
+        if (!g_event_log[i].active) continue;
+        draw_text(g_event_log[i].text, x + 6.0f, row_y, 1, g_event_log[i].color);
+        row_y += line_h;
+    }
+}
+
+static const char *player_name(int idx) {
+    switch (idx) {
+        case 0: return "Player one";
+        case 1: return "Player two";
+        case 2: return "Player three";
+        case 3: return "Player four";
+        default: return "Player";
+    }
+}
 #define WPAD_POWER_BUTTON 1
 
 static volatile bool g_power_exit_requested = false;
@@ -1164,10 +1223,14 @@ static void __attribute__((unused)) update_motion_plus_targeting(PlayerSlot *pla
     player->gyro_pitch_offset_px = lerpf(player->gyro_pitch_offset_px, target_pitch_px, blend);
 }
 
-static void __attribute__((unused)) interact(float px, float py, float pz, Entity *trees, int tree_count,
+static void __attribute__((unused)) interact(int player_idx, uint32_t player_color,
+                     float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
     const int dmg = (survival->selected == 2) ? 2 : 1;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%s swings.", player_name(player_idx));
+    push_event_log(player_color, msg);
 
     for (int i = 0; i < tree_count; ++i) {
         if (trees[i].active && fabsf(pz - trees[i].z) <= 2.2f
@@ -1691,7 +1754,7 @@ int main(int argc, char **argv) {
             players[0].target_y = rabbits[0].y;
         }
         if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
-            interact(players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
+            interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, &players[0].survival, &audio, frame);
         }
         if (frame == 120u) {
@@ -1699,7 +1762,7 @@ int main(int argc, char **argv) {
             players[0].target_y = trees[0].y;
         }
         if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
-            interact(players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
+            interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, &players[0].survival, &audio, frame);
         }
         if (frame == 320u) {
@@ -2082,15 +2145,17 @@ int main(int argc, char **argv) {
                 recon_y += 12.0f;
             }
         }
+        float hud_y = recon_y;
         for (int i = 1; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
-            const float hud_y = recon_y + (float)(i - 1) * 18.0f;
             char p_label[16];
             snprintf(p_label, sizeof(p_label), "P%d W%d M%d", i + 1,
                      players[i].survival.wood, players[i].survival.meat);
             draw_text(p_label, 12, hud_y, 1, players[i].color);
             draw_bar(96, hud_y, 64, players[i].survival.health, 0xE43B44FF);
+            hud_y += 18.0f;
         }
+        draw_event_log(12.0f, hud_y + 4.0f);
 
         // Top-center day/night counter + phase pips
         static const char *phase_names[4] = {"DAWN","DAY","DUSK","NIGHT"};
