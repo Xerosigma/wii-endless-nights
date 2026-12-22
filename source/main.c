@@ -1969,24 +1969,36 @@ int main(int argc, char **argv) {
         }
 
 #if SMOKE_TEST
+        players[1].active = true;
+        players[1].x = FIRE_X + 48.0f;
+        players[1].y = FIRE_Y + 48.0f;
+        players[1].z = terrain_surface_z_at(players[1].x, players[1].y);
         players[0].pointer_valid = true;
         players[0].pointer_x = 530.0f;
         players[0].pointer_y = 300.0f;
         if (frame == 0) {
             players[0].target_x = rabbits[0].x;
             players[0].target_y = rabbits[0].y;
+            players[1].target_x = clampf(players[1].x + 260.0f, 30.0f, SCREEN_W - 30.0f);
+            players[1].target_y = clampf(players[1].y - 120.0f, GROUND_TOP + 30.0f, SCREEN_H - 30.0f);
         }
         if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
             interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
+            interact(1, players[1].color, players[1].x, players[1].y, players[1].z, trees, 3, rabbits, 2,
+                     &wolf, &big_wolf, dropped_items, &players[1].survival, &audio, frame);
         }
         if (frame == 120u) {
             players[0].target_x = trees[0].x;
             players[0].target_y = trees[0].y;
+            players[1].target_x = trees[1].x;
+            players[1].target_y = trees[1].y;
         }
         if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
             interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
+            interact(1, players[1].color, players[1].x, players[1].y, players[1].z, trees, 3, rabbits, 2,
+                     &wolf, &big_wolf, dropped_items, &players[1].survival, &audio, frame);
         }
         if (frame == 320u) {
             dropped_items[0] = (DroppedItem){
@@ -1996,10 +2008,22 @@ int main(int argc, char **argv) {
             };
             players[0].target_x = dropped_items[0].x;
             players[0].target_y = dropped_items[0].y;
+            dropped_items[1] = (DroppedItem){
+                players[1].x + 12.0f, players[1].y,
+                terrain_surface_z_at(players[1].x + 12.0f, players[1].y),
+                0, 0, true
+            };
+            players[1].target_x = dropped_items[1].x;
+            players[1].target_y = dropped_items[1].y;
         }
         if (frame >= 335u && frame < 370u && dropped_items[0].active) {
             ++players[0].survival.wood;
             dropped_items[0].active = false;
+            audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
+        }
+        if (frame >= 335u && frame < 370u && dropped_items[1].active) {
+            ++players[1].survival.wood;
+            dropped_items[1].active = false;
             audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
         }
         camera_yaw_step = (int)((frame / 105u) % 8u);
