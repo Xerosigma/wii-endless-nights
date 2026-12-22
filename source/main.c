@@ -182,6 +182,9 @@ typedef struct {
     float split_blend;
     int primary_idx;
     int secondary_idx;
+    int left_owner;
+    int right_owner;
+    float divider_x;
     float mid_x;
     float mid_y;
     float separation_px;
@@ -193,6 +196,8 @@ typedef struct {
     unsigned int over_33ms_frames;
     int drawn_chunks;
     int drawn_prims;
+    int drawn_draws;
+    bool split_2x2_enabled;
     unsigned int ir_valid_mask;
     unsigned int mp_active_mask;
 } TelemetryState;
@@ -474,8 +479,11 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     cam->separation_px = 0.0f;
 
     if (count < 2) {
+        cam->left_owner = cam->primary_idx;
+        cam->right_owner = -1;
         cam->split_active = false;
         cam->split_blend = clampf(cam->split_blend - 0.1f, 0.0f, 1.0f);
+        cam->divider_x = lerpf(cam->divider_x, SCREEN_W, 0.2f);
         if (first >= 0) {
             cam->mid_x = players[first].x;
             cam->mid_y = players[first].y;
@@ -490,6 +498,17 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     cam->mid_y = (players[first].y + players[second].y) * 0.5f;
     cam->secondary_idx = second;
 
+    if (cam->left_owner < 0 || !players[cam->left_owner].active) {
+        cam->left_owner = first;
+    }
+    if (cam->right_owner < 0 || !players[cam->right_owner].active || cam->right_owner == cam->left_owner) {
+        cam->right_owner = (cam->left_owner == first) ? second : first;
+    }
+    if (players[first].x > players[second].x + 24.0f && !cam->split_active) {
+        cam->left_owner = second;
+        cam->right_owner = first;
+    }
+
     if (!cam->split_active && dist > CAMERA_SPLIT_DIST_PX) {
         cam->split_active = true;
     } else if (cam->split_active && dist < CAMERA_REJOIN_DIST_PX) {
@@ -502,6 +521,8 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     const float alpha = 1.0f - expf(-8.0f * (1.0f / 60.0f));
     cam->split_blend += (target_blend - cam->split_blend) * alpha;
     if (cam->split_blend < 0.01f && !cam->split_active) cam->split_blend = 0.0f;
+    const float target_divider = cam->split_active ? (SCREEN_W * 0.5f) : SCREEN_W;
+    cam->divider_x = lerpf(cam->divider_x, target_divider, alpha);
 }
 
 static void draw_pip_overlay(const PlayerSlot players[MAX_PLAYERS],
@@ -644,21 +665,39 @@ static void draw_box(float screen_x, float screen_y, float elevation,
     GRRLIB_DrawCube(1.0f, true, color);
 }
 
-static void draw_capsule(const PlayerSlot *player, unsigned int frame) {
+static void draw_box_counted(float screen_x, float screen_y, float elevation,
+                             float width, float height, float depth, unsigned int color,
+                             TelemetryState *telemetry, int approx_tris) {
+    draw_box(screen_x, screen_y, elevation, width, height, depth, color);
+    if (telemetry) {
+        telemetry->drawn_draws++;
+        telemetry->drawn_prims += approx_tris;
+    }
+}
+
+static void draw_capsule(const PlayerSlot *player, unsigned int frame, TelemetryState *telemetry) {
     const float wx = world_x(player->x);
     const float wz = world_z(player->y);
     GRRLIB_ObjectView(wx, player->z + 0.65f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawCylinder(0.28f, 0.8f, 12, true, player->color);
     GRRLIB_ObjectView(wx, player->z + 1.45f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawSphere(0.28f, 8, 8, true, player->color);
+    if (telemetry) {
+        telemetry->drawn_draws += 2;
+        telemetry->drawn_prims += 160;
+    }
 
     if (player->survival.torch_lit && player->survival.torch_fuel > 0.0f) {
         const float tx = player->x + player->facing_x * 11.0f;
         const float ty = player->y + player->facing_y * 11.0f;
         const float flicker = 0.85f + 0.25f * sinf((float)frame * 0.31f + (float)player->chan);
-        draw_box(tx, ty, player->z + 1.05f, 0.14f, 0.65f, 0.14f, 0x6B3519FF);
+        draw_box_counted(tx, ty, player->z + 1.05f, 0.14f, 0.65f, 0.14f, 0x6B3519FF, telemetry, 12);
         GRRLIB_ObjectView(world_x(tx), player->z + 1.52f, world_z(ty), 0, 0, 0, flicker, flicker, flicker);
         GRRLIB_DrawCone(0.22f, 0.56f, 8, true, 0xFF9A3CFF);
+        if (telemetry) {
+            telemetry->drawn_draws++;
+            telemetry->drawn_prims += 24;
+        }
     }
 }
 
@@ -671,41 +710,49 @@ static void draw_pointer(float x, float y) {
     GRRLIB_Rectangle(x - 1, y - 8, 3, 17, 0xFFFFFFFF, true);
 }
 
-static void draw_tree(const Entity *tree) {
+static void draw_tree(const Entity *tree, TelemetryState *telemetry) {
     const float wx = world_x(tree->x);
     const float wz = world_z(tree->y);
     const float base = tree->z;
     if (!tree->active) {
         GRRLIB_ObjectView(wx, base + 0.16f, wz, 0, 0, 0, 1, 1, 1);
         GRRLIB_DrawCylinder(0.26f, 0.3f, 10, true, 0x75401FFF);
+        if (telemetry) {
+            telemetry->drawn_draws++;
+            telemetry->drawn_prims += 40;
+        }
         return;
     }
     GRRLIB_ObjectView(wx, base + 1.5f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawCylinder(0.30f, 3.0f, 10, true, 0x75401FFF);
     GRRLIB_ObjectView(wx, base + 3.6f, wz, 0, 0, 0, 1.25f, 1.05f, 1.25f);
     GRRLIB_DrawSphere(1.15f, 8, 8, true, 0x318C49FF);
+    if (telemetry) {
+        telemetry->drawn_draws += 2;
+        telemetry->drawn_prims += 168;
+    }
 }
 
-static void draw_rabbit(const Entity *rabbit) {
+static void draw_rabbit(const Entity *rabbit, TelemetryState *telemetry) {
     if (!rabbit->active) return;
-    draw_box(rabbit->x, rabbit->y, rabbit->z + 0.24f, 0.42f, 0.38f, 0.55f, 0x8B5A2BFF);
-    draw_box(rabbit->x - 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
-    draw_box(rabbit->x + 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
+    draw_box_counted(rabbit->x, rabbit->y, rabbit->z + 0.24f, 0.42f, 0.38f, 0.55f, 0x8B5A2BFF, telemetry, 12);
+    draw_box_counted(rabbit->x - 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF, telemetry, 12);
+    draw_box_counted(rabbit->x + 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF, telemetry, 12);
 }
 
-static void draw_wolf(const Entity *wolf, bool big) {
+static void draw_wolf(const Entity *wolf, bool big, TelemetryState *telemetry) {
     if (!wolf->active) return;
     const float scale = big ? 1.45f : 1.0f;
-    draw_box(wolf->x, wolf->y, wolf->z + 0.38f * scale,
-             0.95f * scale, 0.58f * scale, 1.35f * scale,
-             big ? 0x30343BFF : 0x777D85FF);
-    draw_box(wolf->x, wolf->y - 18, wolf->z + 0.48f * scale,
-             0.62f * scale, 0.55f * scale, 0.55f * scale,
-             big ? 0x30343BFF : 0x777D85FF);
+    draw_box_counted(wolf->x, wolf->y, wolf->z + 0.38f * scale,
+                     0.95f * scale, 0.58f * scale, 1.35f * scale,
+                     big ? 0x30343BFF : 0x777D85FF, telemetry, 12);
+    draw_box_counted(wolf->x, wolf->y - 18, wolf->z + 0.48f * scale,
+                     0.62f * scale, 0.55f * scale, 0.55f * scale,
+                     big ? 0x30343BFF : 0x777D85FF, telemetry, 12);
 }
 
 static void draw_protection_ring(float x, float y, float fuel,
-                                 const FireAnimState *fire, unsigned int frame) {
+                                 const FireAnimState *fire, unsigned int frame, TelemetryState *telemetry) {
     if (fuel <= 0.0f || fire->ring_alpha <= 0.02f) return;
 
     const int segments = 24;
@@ -724,12 +771,12 @@ static void draw_protection_ring(float x, float y, float fuel,
         const float sx = x + cosf(angle) * radius_game;
         const float sy = y + sinf(angle) * radius_game;
         const float sz = terrain_surface_z_at(sx, sy) + 0.05f;
-        draw_box(sx, sy, sz, 0.72f, 0.05f, 0.24f, base_color);
+        draw_box_counted(sx, sy, sz, 0.72f, 0.05f, 0.24f, base_color, telemetry, 12);
     }
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 }
 
-static void draw_torch_ring(const PlayerSlot *player, unsigned int frame) {
+static void draw_torch_ring(const PlayerSlot *player, unsigned int frame, TelemetryState *telemetry) {
     if (!player->active || !player->survival.torch_lit || player->survival.torch_fuel <= 0.0f) return;
     const int segments = 12;
     const float fuel_ratio = clampf(player->survival.torch_fuel / TORCH_MAX_FUEL, 0.0f, 1.0f);
@@ -743,20 +790,24 @@ static void draw_torch_ring(const PlayerSlot *player, unsigned int frame) {
         const float sx = player->x + cosf(angle) * TORCH_SAFE_RADIUS;
         const float sy = player->y + sinf(angle) * TORCH_SAFE_RADIUS;
         const float sz = terrain_surface_z_at(sx, sy) + 0.04f;
-        draw_box(sx, sy, sz, 0.42f, 0.04f, 0.16f, color);
+        draw_box_counted(sx, sy, sz, 0.42f, 0.04f, 0.16f, color, telemetry, 12);
     }
     GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 }
 
-static void draw_fire(float x, float y, float z, float fuel, const FireAnimState *fire) {
-    draw_box(x, y, z + 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF);
-    draw_box(x, y, z + 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF);
+static void draw_fire(float x, float y, float z, float fuel, const FireAnimState *fire, TelemetryState *telemetry) {
+    draw_box_counted(x, y, z + 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF, telemetry, 12);
+    draw_box_counted(x, y, z + 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF, telemetry, 12);
     if (fuel > 0.0f) {
         const float s = clampf(fire->flame_scale, 0.35f, 1.45f);
         GRRLIB_ObjectView(world_x(x), z + 0.62f, world_z(y), 0, 0, 0, s, s, s);
         GRRLIB_DrawCone(0.42f, 1.15f, 12, true, 0xFF5A16FF);
         GRRLIB_ObjectView(world_x(x), z + 0.70f, world_z(y), 0, 0, 0, s * 0.9f, s * 1.05f, s * 0.9f);
         GRRLIB_DrawCone(0.22f, 0.78f, 10, true, 0xFFD34EFF);
+        if (telemetry) {
+            telemetry->drawn_draws += 2;
+            telemetry->drawn_prims += 44;
+        }
     }
 }
 
@@ -830,7 +881,7 @@ static bool fixed_collision(const CapsuleCollider *player, Entity *trees, int tr
 }
 
 static void draw_cliff_skirt(float x0, float z0, float x1, float z1,
-                             float top_y, float bot_y, unsigned int color) {
+                             float top_y, float bot_y, unsigned int color, TelemetryState *telemetry) {
     if (fabsf(top_y - bot_y) < 0.01f) return;
     const float mid_x = (x0 + x1) * 0.5f;
     const float mid_z = (z0 + z1) * 0.5f;
@@ -843,6 +894,10 @@ static void draw_cliff_skirt(float x0, float z0, float x1, float z1,
                       height,
                       span_z > 0.01f ? span_z : 0.14f);
     GRRLIB_DrawCube(1.0f, true, color);
+    if (telemetry) {
+        telemetry->drawn_draws++;
+        telemetry->drawn_prims += 12;
+    }
 }
 
 static void draw_procedural_chunks(float player_x, float player_y,
@@ -863,10 +918,9 @@ static void draw_procedural_chunks(float player_x, float player_y,
             const float fog_t = clampf((dist_chunks - 1.0f) / 2.2f, 0.0f, 0.72f);
 
             const ChunkOverride *ov = find_chunk_override(cx, cy, false);
-            draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
-                     base_z - 0.35f, chunk_world_scale + 0.02f, 0.5f, chunk_world_scale + 0.02f,
-                     modulate_color_with_fog(ground_color, fog_color, fog_t));
-            if (telemetry) telemetry->drawn_prims++;
+            draw_box_counted(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
+                             base_z - 0.35f, chunk_world_scale + 0.02f, 0.5f, chunk_world_scale + 0.02f,
+                             modulate_color_with_fog(ground_color, fog_color, fog_t), telemetry, 12);
 
             const float x0 = world_x(origin_x);
             const float x1 = world_x(origin_x + CHUNK_SIZE);
@@ -876,36 +930,36 @@ static void draw_procedural_chunks(float player_x, float player_y,
             const float s_z = chunk_base_z(cx, cy + 1);
             const float w_z = chunk_base_z(cx - 1, cy);
             const float e_z = chunk_base_z(cx + 1, cy);
-            if (base_z > n_z) draw_cliff_skirt(x0, z0, x1, z0, base_z - 0.1f, n_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t));
-            if (base_z > s_z) draw_cliff_skirt(x0, z1, x1, z1, base_z - 0.1f, s_z - 0.6f, modulate_color_with_fog(cliff_browns[1], fog_color, fog_t));
-            if (base_z > w_z) draw_cliff_skirt(x0, z0, x0, z1, base_z - 0.1f, w_z - 0.6f, modulate_color_with_fog(cliff_browns[2], fog_color, fog_t));
-            if (base_z > e_z) draw_cliff_skirt(x1, z0, x1, z1, base_z - 0.1f, e_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t));
+            if (base_z > n_z) draw_cliff_skirt(x0, z0, x1, z0, base_z - 0.1f, n_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t), telemetry);
+            if (base_z > s_z) draw_cliff_skirt(x0, z1, x1, z1, base_z - 0.1f, s_z - 0.6f, modulate_color_with_fog(cliff_browns[1], fog_color, fog_t), telemetry);
+            if (base_z > w_z) draw_cliff_skirt(x0, z0, x0, z1, base_z - 0.1f, w_z - 0.6f, modulate_color_with_fog(cliff_browns[2], fog_color, fog_t), telemetry);
+            if (base_z > e_z) draw_cliff_skirt(x1, z0, x1, z1, base_z - 0.1f, e_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t), telemetry);
 
             ChunkPoolSpec pool = make_chunk_pool(cx, cy);
             if (pool.has_pool) {
                 const float basin_z = base_z - pool.basin_depth;
-                draw_box(pool.a_cx, pool.a_cy, basin_z - 0.30f,
-                         (pool.a_half * 2.0f) / 28.0f, 0.24f, (pool.a_half * 2.0f) / 28.0f,
-                         modulate_color_with_fog(0x2B1E15FF, fog_color, fog_t));
-                draw_box(pool.b_cx, pool.b_cy, basin_z - 0.31f,
-                         (pool.b_half * 2.0f) / 28.0f, 0.24f, (pool.b_half * 2.0f) / 28.0f,
-                         modulate_color_with_fog(0x231810FF, fog_color, fog_t));
+                draw_box_counted(pool.a_cx, pool.a_cy, basin_z - 0.30f,
+                                 (pool.a_half * 2.0f) / 28.0f, 0.24f, (pool.a_half * 2.0f) / 28.0f,
+                                 modulate_color_with_fog(0x2B1E15FF, fog_color, fog_t), telemetry, 12);
+                draw_box_counted(pool.b_cx, pool.b_cy, basin_z - 0.31f,
+                                 (pool.b_half * 2.0f) / 28.0f, 0.24f, (pool.b_half * 2.0f) / 28.0f,
+                                 modulate_color_with_fog(0x231810FF, fog_color, fog_t), telemetry, 12);
 
                 for (int fi = 0; fi < pool.fish_count; ++fi) {
                     const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 14.0f;
                     const float fx = pool.fish_x[fi] + cosf(pool.fish_angle[fi]) * swim;
                     const float fy = pool.fish_y[fi] + sinf(pool.fish_angle[fi]) * swim;
-                    draw_box(fx, fy, basin_z - 0.12f, 0.34f, 0.05f, 0.16f, 0x0C0F14FF);
+                    draw_box_counted(fx, fy, basin_z - 0.12f, 0.34f, 0.05f, 0.16f, 0x0C0F14FF, telemetry, 12);
                 }
 
                 GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
                 const unsigned int water_tint = modulate_color_with_fog(0x1E6FB8B8, fog_color, fog_t * 0.5f);
-                draw_box(pool.a_cx, pool.a_cy, basin_z + 0.06f,
-                         (pool.a_half * 1.96f) / 28.0f, 0.05f, (pool.a_half * 1.96f) / 28.0f,
-                         water_tint);
-                draw_box(pool.b_cx, pool.b_cy, basin_z + 0.055f,
-                         (pool.b_half * 1.96f) / 28.0f, 0.05f, (pool.b_half * 1.96f) / 28.0f,
-                         water_tint);
+                draw_box_counted(pool.a_cx, pool.a_cy, basin_z + 0.06f,
+                                 (pool.a_half * 1.96f) / 28.0f, 0.05f, (pool.a_half * 1.96f) / 28.0f,
+                                 water_tint, telemetry, 12);
+                draw_box_counted(pool.b_cx, pool.b_cy, basin_z + 0.055f,
+                                 (pool.b_half * 1.96f) / 28.0f, 0.05f, (pool.b_half * 1.96f) / 28.0f,
+                                 water_tint, telemetry, 12);
                 GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
             }
 
@@ -915,7 +969,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
                 if (!point_clear_of_pools(tx, ty)) continue;
                 Entity tree = {tx, ty, base_z, 0.0f, 1.5f, true, !harvested, tx, ty, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0};
-                draw_tree(&tree);
+                draw_tree(&tree, telemetry);
             }
 
             if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
@@ -926,7 +980,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                     rx, ry, base_z, 0.0f, 0.35f, true, true,
                     rx, ry, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0
                 };
-                draw_rabbit(&rabbit);
+                draw_rabbit(&rabbit, telemetry);
             }
 
             if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
@@ -936,7 +990,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                     wx, wy, base_z, 0.0f, 0.55f, true, true,
                     wx, wy, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0
                 };
-                draw_wolf(&roaming_wolf, false);
+                draw_wolf(&roaming_wolf, false, telemetry);
             }
         }
     }
@@ -1002,10 +1056,12 @@ static void draw_debug_hud(unsigned int frame, float frame_ms, float fps,
     const uint32_t ms_tick = ticks_to_millisecs(now_ticks);
 
     char line1[48], line2[48], line3[48], line4[48], line5[48], line6[48];
+    const int draws = telemetry ? telemetry->drawn_draws : 0;
+    const bool split_2x2 = telemetry ? telemetry->split_2x2_enabled : false;
     snprintf(line1, sizeof(line1), "FPS %d %dMS W%d", (int)(fps + 0.5f), (int)(frame_ms + 0.5f), (int)(worst_ms + 0.5f));
     snprintf(line2, sizeof(line2), "OVR 16:%u 33:%u", over_16, over_33);
-    snprintf(line3, sizeof(line3), "CHK %d P%d (%d,%d)", loaded_chunks, prims, center_x, center_y);
-    snprintf(line4, sizeof(line4), "PLY %d SPL %d", mp_cam->active_count, mp_cam->split_blend > 0.25f ? 1 : 0);
+    snprintf(line3, sizeof(line3), "CHK %d D%d T%d", loaded_chunks, draws, prims);
+    snprintf(line4, sizeof(line4), "PLY %d 2X2:%d (%d,%d)", mp_cam->active_count, split_2x2 ? 1 : 0, center_x, center_y);
     snprintf(line5, sizeof(line5), "IR %X MP %X", ir_mask, mp_mask);
     snprintf(line6, sizeof(line6), "F%u T%u", frame % 10000u, (communal_fire_fuel > 0.0f ? 1u : 0u) * 1000u + (ms_tick % 1000u));
 
@@ -1443,7 +1499,7 @@ int main(int argc, char **argv) {
         {WPAD_CHAN_2, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
         {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
     };
-    MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
+    MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
 
     uint64_t last_ticks = gettime();
@@ -1461,6 +1517,7 @@ int main(int argc, char **argv) {
         if (frame > 0u && frame_ms > 33.33f) telemetry.over_33ms_frames++;
         telemetry.drawn_chunks = 0;
         telemetry.drawn_prims = 0;
+        telemetry.drawn_draws = 0;
         telemetry.ir_valid_mask = 0u;
         telemetry.mp_active_mask = 0u;
         const float fps = 1000.0f / smoothed_frame_ms;
@@ -1546,6 +1603,25 @@ int main(int argc, char **argv) {
                 if (p_down & WPAD_BUTTON_MINUS) {
                     camera_yaw_step = (camera_yaw_step + 7) & 7;
                     camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+                }
+                if ((WPAD_ButtonsHeld(WPAD_CHAN_0) & WPAD_BUTTON_B) && (p_down & WPAD_BUTTON_1)) {
+                    telemetry.split_2x2_enabled = !telemetry.split_2x2_enabled;
+                    if (telemetry.split_2x2_enabled) {
+                        static const float camp_offsets_x[MAX_PLAYERS] = { -38.0f, 38.0f, -38.0f, 38.0f };
+                        static const float camp_offsets_y[MAX_PLAYERS] = { -28.0f, -28.0f, 28.0f, 28.0f };
+                        static const float camp_facing_x[MAX_PLAYERS] = { 0.707f, -0.707f, 0.707f, -0.707f };
+                        static const float camp_facing_y[MAX_PLAYERS] = { 0.707f, 0.707f, -0.707f, -0.707f };
+                        for (int p = 0; p < MAX_PLAYERS; ++p) {
+                            players[p].active = true;
+                            players[p].x = FIRE_X + camp_offsets_x[p];
+                            players[p].y = FIRE_Y + camp_offsets_y[p];
+                            players[p].z = terrain_surface_z_at(players[p].x, players[p].y);
+                            players[p].target_x = players[p].x;
+                            players[p].target_y = players[p].y;
+                            players[p].facing_x = camp_facing_x[p];
+                            players[p].facing_y = camp_facing_y[p];
+                        }
+                    }
                 }
             }
             if (p_down & WPAD_BUTTON_1) {
@@ -1748,34 +1824,102 @@ int main(int argc, char **argv) {
             if (players[i].motion_plus_active) telemetry.mp_active_mask |= (1u << i);
         }
 
-        draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y,
-                               frame, grounds[phase], sky, &telemetry);
+        const float saved_cam_x = camera_game_x;
+        const float saved_cam_y = camera_game_y;
+        const float saved_yaw = camera_yaw_rad;
+        const bool use_lr_split = !telemetry.split_2x2_enabled && mp_cam.split_active && mp_cam.secondary_idx >= 0;
+        const int view_passes = telemetry.split_2x2_enabled ? MAX_PLAYERS : (use_lr_split ? 2 : 1);
 
-        draw_protection_ring(FIRE_X, FIRE_Y, communal_fire_fuel, &fire_anim, frame);
-        for (int i = 0; i < MAX_PLAYERS; ++i) {
-            draw_torch_ring(&players[i], frame);
-        }
-        draw_target(players[0].target_x, players[0].target_y);
-        for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
-        for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
-        draw_wolf(&wolf, false);
-        draw_wolf(&big_wolf, true);
-        draw_fire(FIRE_X, FIRE_Y, terrain_surface_z_at(FIRE_X, FIRE_Y), communal_fire_fuel, &fire_anim);
-        for (int i = 0; i < 8; ++i) {
-            if (!dropped_items[i].active) continue;
-            draw_box(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
-                     dropped_items[i].type == 0 ? 0.55f : 0.42f,
-                     0.24f,
-                     dropped_items[i].type == 0 ? 0.28f : 0.42f,
-                     dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF);
-        }
-        for (int i = 0; i < MAX_PLAYERS; ++i) {
-            if (players[i].active) {
-                draw_capsule(&players[i], frame);
+        for (int vp = 0; vp < view_passes; ++vp) {
+            int owner_idx = mp_cam.primary_idx;
+            if (telemetry.split_2x2_enabled) {
+                const int vx = (vp % 2) * 320;
+                const int vy = (vp / 2) * 240;
+                GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+                GX_SetScissor(vx, vy, 320, 240);
+                owner_idx = vp;
+                camera_game_x = players[owner_idx].x;
+                camera_game_y = players[owner_idx].y;
+                camera_yaw_rad = wrap_angle_rad(saved_yaw + (float)vp * (PI_F * 0.5f));
+            } else if (use_lr_split) {
+                const int div_x = (int)clampf(mp_cam.divider_x, 160.0f, 480.0f);
+                if (vp == 0) {
+                    GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+                    GX_SetScissor(0, 0, div_x, 480);
+                    owner_idx = (mp_cam.left_owner >= 0) ? mp_cam.left_owner : mp_cam.primary_idx;
+                } else {
+                    GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+                    GX_SetScissor(div_x, 0, 640 - div_x, 480);
+                    owner_idx = (mp_cam.right_owner >= 0) ? mp_cam.right_owner : mp_cam.secondary_idx;
+                }
+                camera_game_x = players[owner_idx].x;
+                camera_game_y = players[owner_idx].y;
+                camera_yaw_rad = saved_yaw;
+            } else {
+                GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
+                GX_SetScissor(0, 0, 640, 480);
+            }
+
+            GRRLIB_Camera3dSettings(cosf(camera_yaw_rad) * 17.0f, 11.5f,
+                                    sinf(camera_yaw_rad) * 17.0f,
+                                    0, 1, 0, 0, 0.5f, 0);
+            GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
+            apply_time_of_day_gx_fog(phase, sky);
+            static const unsigned int ambient[4] = {
+                0x70483AFF, 0x555B55FF, 0x593848FF, 0x15192AFF
+            };
+            GRRLIB_SetLightAmbient(blend_ambient_with_camp_tint(
+                ambient[phase], communal_fire_fuel, any_torch_lit, &fire_anim));
+            GRRLIB_SetLightDiff(0, (guVector){-5.0f, 10.0f, 7.0f},
+                                30.0f, 1.0f, phase == 3 ? 0x7890C0FF : 0xFFF2D0FF);
+            GRRLIB_SetLightDiff(1,
+                                (guVector){world_x(FIRE_X), terrain_surface_z_at(FIRE_X, FIRE_Y) + 1.6f, world_z(FIRE_Y)},
+                                fire_anim.radius,
+                                fire_anim.intensity,
+                                fire_anim.tier == 2 ? 0xFF8C32FF : 0xFF621CFF);
+
+            draw_procedural_chunks(players[owner_idx].x, players[owner_idx].y,
+                                   frame, grounds[phase], sky, &telemetry);
+
+            draw_protection_ring(FIRE_X, FIRE_Y, communal_fire_fuel, &fire_anim, frame, &telemetry);
+            for (int i = 0; i < MAX_PLAYERS; ++i) {
+                draw_torch_ring(&players[i], frame, &telemetry);
+            }
+            draw_target(players[0].target_x, players[0].target_y);
+            telemetry.drawn_draws++;
+            telemetry.drawn_prims += 12;
+            for (int i = 0; i < 3; ++i) draw_tree(&trees[i], &telemetry);
+            for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i], &telemetry);
+            draw_wolf(&wolf, false, &telemetry);
+            draw_wolf(&big_wolf, true, &telemetry);
+            draw_fire(FIRE_X, FIRE_Y, terrain_surface_z_at(FIRE_X, FIRE_Y), communal_fire_fuel, &fire_anim, &telemetry);
+            for (int i = 0; i < 8; ++i) {
+                if (!dropped_items[i].active) continue;
+                draw_box_counted(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
+                                 dropped_items[i].type == 0 ? 0.55f : 0.42f,
+                                 0.24f,
+                                 dropped_items[i].type == 0 ? 0.28f : 0.42f,
+                                 dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF,
+                                 &telemetry, 12);
+            }
+            for (int i = 0; i < MAX_PLAYERS; ++i) {
+                if (players[i].active) {
+                    draw_capsule(&players[i], frame, &telemetry);
+                }
             }
         }
+        camera_game_x = saved_cam_x;
+        camera_game_y = saved_cam_y;
+        camera_yaw_rad = saved_yaw;
+        GX_SetScissor(0, 0, 640, 480);
 
         GRRLIB_2dMode();
+        if (use_lr_split) {
+            GRRLIB_Rectangle(mp_cam.divider_x - 1.5f, 0.0f, 3.0f, SCREEN_H, 0xFFD34EFF, true);
+        } else if (telemetry.split_2x2_enabled) {
+            GRRLIB_Rectangle(318.5f, 0.0f, 3.0f, SCREEN_H, 0xFFD34EFF, true);
+            GRRLIB_Rectangle(0.0f, 238.5f, SCREEN_W, 3.0f, 0xFFD34EFF, true);
+        }
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active && players[i].pointer_valid) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
