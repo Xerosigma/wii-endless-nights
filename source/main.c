@@ -633,47 +633,6 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     cam->divider_x = lerpf(cam->divider_x, target_divider, alpha);
 }
 
-static void draw_pip_overlay(const PlayerSlot players[MAX_PLAYERS],
-                             const MultiplayerCameraState *cam) {
-    if (cam->split_blend <= 0.01f || cam->secondary_idx < 0) return;
-
-    const PlayerSlot *p1 = &players[cam->primary_idx];
-    const PlayerSlot *p2 = &players[cam->secondary_idx];
-
-    const float full_w = 188.0f;
-    const float full_h = 112.0f;
-    const float w = full_w * cam->split_blend;
-    const float h = full_h * cam->split_blend;
-
-    const float merged_x = SCREEN_W - 24.0f;
-    const float merged_y = 92.0f;
-    const float open_x = SCREEN_W - full_w - 16.0f;
-    const float open_y = 96.0f;
-
-    const float x = merged_x + (open_x - merged_x) * cam->split_blend;
-    const float y = merged_y + (open_y - merged_y) * cam->split_blend;
-
-    const unsigned char alpha_byte = (unsigned char)(clampf(cam->split_blend, 0.0f, 1.0f) * 220.0f);
-    const unsigned int border_color = (p2->color & 0xFFFFFF00u) | alpha_byte;
-    const unsigned int fill_color = 0x10141C00u | (unsigned char)(alpha_byte * 0.75f);
-
-    GRRLIB_Rectangle(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, border_color, true);
-    GRRLIB_Rectangle(x, y, w, h, fill_color, true);
-
-    if (w > 24.0f && h > 24.0f) {
-        /* The secondary view follows P2; show P1 relative to that center. */
-        const float rel_x = clampf((p1->x - p2->x) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
-        const float rel_y = clampf((p1->y - p2->y) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
-        const float cx = x + w * 0.5f;
-        const float cy = y + h * 0.5f;
-
-        GRRLIB_Rectangle(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, p2->color, true);
-        GRRLIB_Rectangle(cx + rel_x * w - 4.0f, cy + rel_y * h - 4.0f,
-                         8.0f, 8.0f, p1->color, true);
-        draw_text("P2 PIP", x + 6.0f, y + 6.0f, 1, 0xFFFFFFFF);
-    }
-}
-
 static bool vertical_overlap(float a_min, float a_max, float b_min, float b_max) {
     return (a_min <= b_max + STEP_TOLERANCE_Z) && (b_min <= a_max + STEP_TOLERANCE_Z);
 }
@@ -2553,8 +2512,6 @@ int main(int argc, char **argv) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
             }
         }
-        draw_pip_overlay(players, &mp_cam);
-
         // Top-left title + reconnect status + secondary players
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
         float recon_y = 38.0f;
