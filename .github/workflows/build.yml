@@ -104,13 +104,13 @@ jobs:
             PULSE_SINK=dolphin_sink flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
               org.DolphinEmu.dolphin-emu \
               -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
-              > "$GITHUB_WORKSPACE/dolphin.log" 2>&1 &
+              > dolphin.log 2>&1 &
             dolphin_pid=$!
             sleep 1
             ffmpeg -y -f x11grab -video_size 640x480 -framerate 30 -i "${DISPLAY:-:99}" \
               -f pulse -ac 2 -i dolphin_sink.monitor \
               -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k \
-              -t 15 recordings/dolphin-smoke.mp4 > "$GITHUB_WORKSPACE/ffmpeg.log" 2>&1 &
+              -t 15 recordings/dolphin-smoke.mp4 > ffmpeg.log 2>&1 &
             ffmpeg_pid=$!
             for second in $(seq -w 1 15); do
               sleep 1
@@ -122,8 +122,8 @@ jobs:
           '
           test "$(find screenshots -name 'frame-*.png' | wc -l)" -eq 15
           test -s recordings/dolphin-smoke.mp4
-          cat "$GITHUB_WORKSPACE/dolphin.log"
-          cat "$GITHUB_WORKSPACE/ffmpeg.log"
+          cat dolphin.log
+          cat ffmpeg.log
 
       - name: Upload recording
         if: always()
@@ -149,8 +149,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dolphin-smoke-log
-          path: |
-            ${{ github.workspace }}/dolphin.log
-            ${{ github.workspace }}/ffmpeg.log
+          path:
+            dolphin.log
+            ffmpeg.log
           if-no-files-found: warn
           retention-days: 1
