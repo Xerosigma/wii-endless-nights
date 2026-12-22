@@ -43,6 +43,14 @@ typedef struct {
     float x;
     float y;
     bool active;
+    float home_x;
+    float home_y;
+    float vx;
+    float vy;
+    float patrol_angle;
+    int flee_timer;
+    int stuck_frames;
+    int target_player;
 } Entity;
 
 typedef struct {
@@ -654,19 +662,164 @@ static void interact(float px, float py, Entity *trees, int tree_count,
     }
 }
 
-static void update_wolf(Entity *wolf, float px, float py, float speed,
-                        Survival *survival, unsigned int frame) {
-    if (!wolf->active) return;
-    const float fire_distance = distance_between(wolf->x, wolf->y, 320.0f, 305.0f);
-    if (survival->fire_fuel > 0.0f && fire_distance < 125.0f) {
-        move_away(&wolf->x, &wolf->y, 320.0f, 305.0f, speed);
-    } else {
-        move_toward(&wolf->x, &wolf->y, px, py, speed);
+static bool entity_blocked(float x, float y, float facing_x, float facing_y,
+                           float half_len, float radius,
+                           Entity *trees, int tree_count,
+                           Entity *rabbits, int rabbit_count,
+                           Entity *wolf, Entity *big_wolf,
+                           unsigned int frame) {
+    if (x < 15.0f || x > SCREEN_W - 15.0f || y < GROUND_TOP + 15.0f || y > SCREEN_H - 15.0f) {
+        return true;
     }
-    wolf->x = clampf(wolf->x, 15.0f, SCREEN_W - 15.0f);
-    wolf->y = clampf(wolf->y, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
-    if (distance_between(wolf->x, wolf->y, px, py) < 27.0f && frame % 30 == 0) {
-        survival->health = clampf(survival->health - 5.0f, 0.0f, 100.0f);
+    const CapsuleCollider col = make_capsule(x, y, facing_x, facing_y, half_len, radius);
+    return fixed_collision(&col, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf)
+        || procedural_collision(&col, x, y, frame);
+}
+
+static bool steer_step(Entity *ent, float goal_x, float goal_y, float speed,
+                       float half_len, float radius,
+                       bool avoid_fire, float fire_fuel,
+                       Entity *trees, int tree_count,
+                       Entity *rabbits, int rabbit_count,
+                       Entity *wolf, Entity *big_wolf,
+                       unsigned int frame) {
+    const float fire_x = 320.0f;
+    const float fire_y = 305.0f;
+    const float fire_stop_r = 95.0f;
+
+    float dx = goal_x - ent->x;
+    float dy = goal_y - ent->y;
+    const float dist = sqrtf(dx * dx + dy * dy);
+    if (dist <= 0.001f) return false;
+    dx /= dist;
+    dy /= dist;
+
+    static const float angles[7] = {
+        0.0f, 0.55f, -0.55f, 1.15f, -1.15f, 1.85f, -1.85f
+    };
+    const float base_angle = atan2f(dy, dx);
+    const int flip = (ent->stuck_frames / 18) & 1;
+
+    for (int k = 0; k < 7; ++k) {
+        const float off = (k == 0) ? 0.0f : (flip ? -angles[k] : angles[k]);
+        const float a = base_angle + off;
+        const float dir_x = cosf(a);
+        const float dir_y = sinf(a);
+        float nx = clampf(ent->x + dir_x * speed, 15.0f, SCREEN_W - 15.0f);
+        float ny = clampf(ent->y + dir_y * speed, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+
+        if (avoid_fire && fire_fuel > 0.0f) {
+            const float fdx = nx - fire_x;
+            const float fdy = ny - fire_y;
+            const float fdist = sqrtf(fdx * fdx + fdy * fdy);
+            if (fdist < fire_stop_r) {
+                if (fdist > 0.001f) {
+                    nx = fire_x + (fdx / fdist) * fire_stop_r;
+                    ny = fire_y + (fdy / fdist) * fire_stop_r;
+                } else {
+                    nx = fire_x + fire_stop_r;
+                }
+            }
+        }
+
+        if (!entity_blocked(nx, ny, dir_x, dir_y, half_len, radius,
+                            trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame)) {
+            ent->vx = nx - ent->x;
+            ent->vy = ny - ent->y;
+            ent->x = nx;
+            ent->y = ny;
+            ent->stuck_frames = 0;
+            return true;
+        }
+    }
+
+    ent->stuck_frames++;
+    return false;
+}
+
+static void update_rabbits(Entity *rabbits, int rabbit_count,
+                           const PlayerSlot players[MAX_PLAYERS],
+                           Entity *trees, int tree_count,
+                           Entity *wolf, Entity *big_wolf,
+                           unsigned int frame) {
+    for (int i = 0; i < rabbit_count; ++i) {
+        Entity *r = &rabbits[i];
+        if (!r->active) continue;
+        if (r->home_x == 0.0f && r->home_y == 0.0f) {
+            r->home_x = r->x;
+            r->home_y = r->y;
+        }
+        if (r->flee_timer > 0) {
+            r->flee_timer--;
+            int nearest = 0;
+            float best = 1e9f;
+            for (int p = 0; p < MAX_PLAYERS; ++p) {
+                if (!players[p].active) continue;
+                const float d = distance_between(r->x, r->y, players[p].x, players[p].y);
+                if (d < best) { best = d; nearest = p; }
+            }
+            const float away_x = r->x + (r->x - players[nearest].x);
+            const float away_y = r->y + (r->y - players[nearest].y);
+            steer_step(r, away_x, away_y, 1.35f, 9.0f, 7.0f,
+                       false, 0.0f, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
+        } else {
+            r->patrol_angle += (i == 0 ? 0.014f : -0.011f);
+            const float gx = r->home_x + cosf(r->patrol_angle) * 58.0f;
+            const float gy = r->home_y + sinf(r->patrol_angle) * 26.0f;
+            steer_step(r, gx, gy, 0.42f, 9.0f, 7.0f,
+                       false, 0.0f, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
+        }
+    }
+}
+
+static void update_wolf_ai(Entity *w, bool is_big,
+                           PlayerSlot players[MAX_PLAYERS],
+                           float fire_fuel,
+                           Entity *trees, int tree_count,
+                           Entity *rabbits, int rabbit_count,
+                           Entity *wolf, Entity *big_wolf,
+                           unsigned int frame) {
+    if (!w->active) return;
+    if (w->home_x == 0.0f && w->home_y == 0.0f) {
+        w->home_x = w->x;
+        w->home_y = w->y;
+    }
+
+    int target = -1;
+    float best_score = 1e9f;
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        if (!players[i].active) continue;
+        float d = distance_between(w->x, w->y, players[i].x, players[i].y);
+        if (i == w->target_player) d *= 0.85f;
+        if (d < best_score) {
+            best_score = d;
+            target = i;
+        }
+    }
+    if (target < 0) return;
+    w->target_player = target;
+
+    const float aggro_radius = is_big ? 9999.0f : 195.0f;
+    const float speed = is_big ? 0.72f : 0.48f;
+    const float half_len = is_big ? 22.0f : 15.0f;
+    const float radius = is_big ? 13.0f : 9.0f;
+
+    float goal_x = w->home_x;
+    float goal_y = w->home_y;
+    if (best_score <= aggro_radius) {
+        goal_x = players[target].x;
+        goal_y = players[target].y;
+    } else {
+        w->patrol_angle += 0.012f;
+        goal_x = w->home_x + cosf(w->patrol_angle) * 65.0f;
+        goal_y = w->home_y + sinf(w->patrol_angle) * 35.0f;
+    }
+
+    steer_step(w, goal_x, goal_y, speed, half_len, radius,
+               !is_big, fire_fuel, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
+
+    if (distance_between(w->x, w->y, players[target].x, players[target].y) < 27.0f && frame % 30 == 0) {
+        players[target].survival.health = clampf(players[target].survival.health - (is_big ? 9.0f : 5.0f), 0.0f, 100.0f);
     }
 }
 
@@ -694,10 +847,17 @@ int main(int argc, char **argv) {
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
     Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0};
-    Entity trees[3] = {{105,330,true}, {515,315,true}, {185,420,true}};
-    Entity rabbits[2] = {{455,410,true}, {245,350,true}};
-    Entity wolf = {585,400,true};
-    Entity big_wolf = {45,260,false};
+    Entity trees[3] = {
+        {105,330,true,105,330,0,0,0,0,0,0},
+        {515,315,true,515,315,0,0,0,0,0,0},
+        {185,420,true,185,420,0,0,0,0,0,0}
+    };
+    Entity rabbits[2] = {
+        {455,410,true,455,410,0,0,0,0,0,0},
+        {245,350,true,245,350,0,0,0,0,0,0}
+    };
+    Entity wolf = {585,400,true,585,400,0,0,0,0,0,0};
+    Entity big_wolf = {45,260,false,45,260,0,0,0,0,0,0};
     DroppedItem dropped_items[8] = {{0}};
     float rabbit_direction = 1.0f;
     float player_facing_x = 1.0f;
@@ -726,7 +886,24 @@ int main(int argc, char **argv) {
 
         const unsigned int phase_frames = SMOKE_TEST ? 180 : 900;
         const int phase = (frame / phase_frames) % 4;
-        big_wolf.active = phase == 3 && players[0].survival.health > 0.0f;
+        if (phase != 3) {
+            big_wolf.active = false;
+        } else if (!big_wolf.active && players[0].survival.health > 0.0f) {
+            int farthest = 0;
+            float best_dist = -1.0f;
+            for (int i = 0; i < MAX_PLAYERS; ++i) {
+                if (!players[i].active) continue;
+                const float d = distance_between(players[i].x, players[i].y, 320.0f, 305.0f);
+                if (d > best_dist) { best_dist = d; farthest = i; }
+            }
+            if (best_dist > 130.0f) {
+                const float angle = (float)(frame & 31) * 0.2f;
+                big_wolf.x = clampf(players[farthest].x + cosf(angle) * 48.0f, 15.0f, SCREEN_W - 15.0f);
+                big_wolf.y = clampf(players[farthest].y + sinf(angle) * 48.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+                big_wolf.target_player = farthest;
+                big_wolf.active = true;
+            }
+        }
         if (phase != last_phase) {
             last_phase = phase;
             if (phase == 0) audio_trigger_sfx(&audio, AUDIO_SFX_ROOSTER);
@@ -874,18 +1051,11 @@ int main(int argc, char **argv) {
             }
         }
 
-        rabbits[0].x += rabbit_direction * 0.35f;
-        rabbits[1].x -= rabbit_direction * 0.25f;
-        if (rabbits[0].x > 525.0f || rabbits[0].x < 405.0f) rabbit_direction *= -1.0f;
-
-        for (int i = 0; i < MAX_PLAYERS; ++i) {
-            if (!players[i].active) continue;
-            Survival wolf_survival = players[i].survival;
-            wolf_survival.fire_fuel = communal_fire_fuel;
-            update_wolf(&wolf, players[i].x, players[i].y, 0.45f, &wolf_survival, frame);
-            update_wolf(&big_wolf, players[i].x, players[i].y, 0.7f, &wolf_survival, frame);
-            players[i].survival.health = wolf_survival.health;
-        }
+        update_rabbits(rabbits, 2, players, trees, 3, &wolf, &big_wolf, frame);
+        update_wolf_ai(&wolf, false, players, communal_fire_fuel,
+                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame);
+        update_wolf_ai(&big_wolf, true, players, communal_fire_fuel,
+                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame);
 
         static const unsigned int skies[4] = {0xA85D3AFF,0x4C8EC4FF,0x7C4263FF,0x07101FFF};
         static const unsigned int grounds[4] = {0x425A35FF,0x386B3CFF,0x4F4932FF,0x16251DFF};
