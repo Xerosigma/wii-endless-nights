@@ -18,6 +18,11 @@
 #define CHUNK_SIZE 512.0f
 #define CHUNK_RADIUS 2
 
+#define FIRE_X 320.0f
+#define FIRE_Y 305.0f
+#define FIRE_SAFE_RADIUS 90.0f
+#define FIRE_STOP_RADIUS 95.0f
+
 #define CAMERA_YAW_STEP_RAD (45.0f * 0.0174532925f)
 #define CAMERA_YAW_SMOOTH_RATE 10.0f
 #define PI_F 3.14159265f
@@ -165,6 +170,15 @@ typedef struct {
     float separation_px;
 } MultiplayerCameraState;
 
+typedef struct {
+    float intensity;
+    float radius;
+    float flicker_target;
+    float flame_scale;
+    float ring_alpha;
+    int tier; // 0 = out, 1 = low (1..50), 2 = high (>50)
+} FireAnimState;
+
 static const unsigned char *glyph_rows(char c) {
     static const unsigned char glyphs[][7] = {
         {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
@@ -232,6 +246,10 @@ static float clampf(float value, float minimum, float maximum) {
     if (value < minimum) return minimum;
     if (value > maximum) return maximum;
     return value;
+}
+
+static float lerpf(float a, float b, float t) {
+    return a + (b - a) * clampf(t, 0.0f, 1.0f);
 }
 
 static float smoothstep01(float edge0, float edge1, float x) {
@@ -356,6 +374,44 @@ static void apply_time_of_day_gx_fog(int phase, unsigned int fog_color) {
         255
     };
     GX_SetFog(GX_FOG_LIN, fog_start[phase], fog_end[phase], 0.1f, 100.0f, gx_fog);
+}
+
+static void update_fire_animation(FireAnimState *fire, float fuel, int phase,
+                                 unsigned int frame, float dt) {
+    const float fuel_ratio = clampf(fuel / MAX_STAT_CAP, 0.0f, 1.0f);
+    if (fuel <= 0.0f) {
+        fire->tier = 0;
+        fire->flicker_target = 0.0f;
+        fire->intensity = lerpf(fire->intensity, 0.0f, 1.0f - expf(-10.0f * dt));
+        fire->radius = lerpf(fire->radius, 0.0f, 1.0f - expf(-8.0f * dt));
+        fire->flame_scale = lerpf(fire->flame_scale, 0.0f, 1.0f - expf(-12.0f * dt));
+        fire->ring_alpha = lerpf(fire->ring_alpha, 0.0f, 1.0f - expf(-8.0f * dt));
+        return;
+    }
+
+    fire->tier = (fuel > 50.0f) ? 2 : 1;
+
+    if ((frame % 5u) == 0u) {
+        const float wave = 0.5f + 0.5f * sinf((float)frame * 0.23f);
+        const float jitter = roll_range_f(-0.18f, 0.22f, frame ^ 0x4F1BBCDCu);
+        const float tier_floor = (fire->tier == 2) ? 0.88f : 0.58f;
+        fire->flicker_target = clampf(tier_floor + wave * 0.24f + jitter, 0.42f, 1.32f);
+    }
+
+    const float night_boost = (phase == 3) ? 1.35f : (phase == 2 ? 1.15f : 0.90f);
+    const float target_intensity = (0.55f + 0.75f * fuel_ratio) * fire->flicker_target * night_boost;
+    const float target_radius = (15.0f + 13.0f * fuel_ratio) * (0.92f + 0.12f * fire->flicker_target);
+    const float target_flame = (0.65f + 0.50f * fuel_ratio) * fire->flicker_target;
+    const float target_ring_alpha = (fire->tier == 2 ? 0.62f : 0.36f)
+        * (0.85f + 0.15f * sinf((float)frame * 0.09f));
+
+    const float lerp_rate = (fire->tier == 1) ? 14.0f : 9.0f;
+    const float blend = 1.0f - expf(-lerp_rate * dt);
+
+    fire->intensity = lerpf(fire->intensity, target_intensity, blend);
+    fire->radius = lerpf(fire->radius, target_radius, blend);
+    fire->flame_scale = lerpf(fire->flame_scale, target_flame, blend);
+    fire->ring_alpha = lerpf(fire->ring_alpha, target_ring_alpha, 1.0f - expf(-6.0f * dt));
 }
 
 static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
@@ -598,13 +654,39 @@ static void draw_wolf(const Entity *wolf, bool big) {
              big ? 0x30343BFF : 0x777D85FF);
 }
 
-static void draw_fire(float x, float y, float z, float fuel) {
+static void draw_protection_ring(float x, float y, float fuel,
+                                 const FireAnimState *fire, unsigned int frame) {
+    if (fuel <= 0.0f || fire->ring_alpha <= 0.02f) return;
+
+    const int segments = 24;
+    const float radius_game = FIRE_SAFE_RADIUS * (fire->tier == 2 ? 1.0f : 0.86f);
+    const unsigned char alpha = (unsigned char)(clampf(fire->ring_alpha, 0.0f, 1.0f) * 255.0f);
+    const unsigned int base_color = (fire->tier == 2)
+        ? (0xFF9A3C00u | alpha)
+        : (0xCC442200u | (unsigned char)(alpha * 0.78f));
+
+    GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+    for (int i = 0; i < segments; ++i) {
+        if (fire->tier == 1 && ((i + (int)(frame / 6u)) % 2) != 0) {
+            continue;
+        }
+        const float angle = ((float)i / (float)segments) * TWO_PI_F;
+        const float sx = x + cosf(angle) * radius_game;
+        const float sy = y + sinf(angle) * radius_game;
+        const float sz = terrain_surface_z_at(sx, sy) + 0.05f;
+        draw_box(sx, sy, sz, 0.72f, 0.05f, 0.24f, base_color);
+    }
+    GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+}
+
+static void draw_fire(float x, float y, float z, float fuel, const FireAnimState *fire) {
     draw_box(x, y, z + 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF);
     draw_box(x, y, z + 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF);
     if (fuel > 0.0f) {
-        GRRLIB_ObjectView(world_x(x), z + 0.62f, world_z(y), 0, 0, 0, 1, 1, 1);
+        const float s = clampf(fire->flame_scale, 0.35f, 1.45f);
+        GRRLIB_ObjectView(world_x(x), z + 0.62f, world_z(y), 0, 0, 0, s, s, s);
         GRRLIB_DrawCone(0.42f, 1.15f, 12, true, 0xFF5A16FF);
-        GRRLIB_ObjectView(world_x(x), z + 0.70f, world_z(y), 0, 0, 0, 1, 1, 1);
+        GRRLIB_ObjectView(world_x(x), z + 0.70f, world_z(y), 0, 0, 0, s * 0.9f, s * 1.05f, s * 0.9f);
         GRRLIB_DrawCone(0.22f, 0.78f, 10, true, 0xFFD34EFF);
     }
 }
@@ -828,8 +910,8 @@ static void interact(float px, float py, float pz, Entity *trees, int tree_count
         audio_trigger_sfx(audio, AUDIO_SFX_HOWL);
         return;
     }
-    if (fabsf(pz - terrain_surface_z_at(320.0f, 305.0f)) <= 2.2f
-        && distance_between(px, py, 320.0f, 305.0f) < 75.0f
+    if (fabsf(pz - terrain_surface_z_at(FIRE_X, FIRE_Y)) <= 2.2f
+        && distance_between(px, py, FIRE_X, FIRE_Y) < 75.0f
         && survival->selected == 0 && survival->wood > 0) {
         --survival->wood;
         const float fuel_gain = roll_range_f(24.0f, 42.0f, frame ^ (uint32_t)(px * 13.0f) ^ 0x51A7u);
@@ -905,14 +987,16 @@ static bool entity_blocked(float x, float y, float z, float half_height,
 
 static bool steer_step(Entity *ent, float goal_x, float goal_y, float speed,
                        float half_len, float radius,
-                       bool avoid_fire, float fire_fuel,
+                       bool repel_from_fire, float fire_fuel,
                        Entity *trees, int tree_count,
                        Entity *rabbits, int rabbit_count,
                        Entity *wolf, Entity *big_wolf,
                        unsigned int frame) {
-    const float fire_x = 320.0f;
-    const float fire_y = 305.0f;
-    const float fire_stop_r = 95.0f;
+    const float repulsion_r = (fire_fuel > 50.0f) ? FIRE_STOP_RADIUS : (FIRE_SAFE_RADIUS * 0.86f);
+    const float speed_mult = (repel_from_fire && fire_fuel > 0.0f)
+        ? (fire_fuel > 50.0f ? 0.72f : 0.88f)
+        : 1.0f;
+    const float effective_speed = speed * speed_mult;
 
     float dx = goal_x - ent->x;
     float dy = goal_y - ent->y;
@@ -932,19 +1016,20 @@ static bool steer_step(Entity *ent, float goal_x, float goal_y, float speed,
         const float a = base_angle + off;
         const float dir_x = cosf(a);
         const float dir_y = sinf(a);
-        float nx = clampf(ent->x + dir_x * speed, 15.0f, SCREEN_W - 15.0f);
-        float ny = clampf(ent->y + dir_y * speed, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+        float nx = clampf(ent->x + dir_x * effective_speed, 15.0f, SCREEN_W - 15.0f);
+        float ny = clampf(ent->y + dir_y * effective_speed, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
 
-        if (avoid_fire && fire_fuel > 0.0f) {
-            const float fdx = nx - fire_x;
-            const float fdy = ny - fire_y;
+        if (repel_from_fire && fire_fuel > 0.0f) {
+            const float fdx = nx - FIRE_X;
+            const float fdy = ny - FIRE_Y;
             const float fdist = sqrtf(fdx * fdx + fdy * fdy);
-            if (fdist < fire_stop_r) {
+            if (fdist < repulsion_r) {
+                const float push = (fire_fuel > 50.0f) ? repulsion_r : (fdist + 2.2f);
                 if (fdist > 0.001f) {
-                    nx = fire_x + (fdx / fdist) * fire_stop_r;
-                    ny = fire_y + (fdy / fdist) * fire_stop_r;
+                    nx = clampf(FIRE_X + (fdx / fdist) * push, 15.0f, SCREEN_W - 15.0f);
+                    ny = clampf(FIRE_Y + (fdy / fdist) * push, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
                 } else {
-                    nx = fire_x + fire_stop_r;
+                    nx = FIRE_X + repulsion_r;
                 }
             }
         }
@@ -1073,7 +1158,7 @@ static void update_wolf_ai(Entity *w, bool is_big,
     }
 
     steer_step(w, goal_x, goal_y, speed, half_len, radius,
-               !is_big, fire_fuel, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
+               true, fire_fuel, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
     step_entity_vertical(&w->z, &w->vz, &w->grounded, terrain_surface_z_at(w->x, w->y), dt);
 
     if (distance_between(w->x, w->y, players[target].x, players[target].y) < 27.0f
@@ -1102,6 +1187,7 @@ int main(int argc, char **argv) {
 
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
+    FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
     Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0};
     Entity trees[3] = {
         {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,0},
@@ -1146,7 +1232,7 @@ int main(int argc, char **argv) {
             float best_dist = -1.0f;
             for (int i = 0; i < MAX_PLAYERS; ++i) {
                 if (!players[i].active) continue;
-                const float d = distance_between(players[i].x, players[i].y, 320.0f, 305.0f);
+                const float d = distance_between(players[i].x, players[i].y, FIRE_X, FIRE_Y);
                 if (d > best_dist) { best_dist = d; farthest = i; }
             }
             if (best_dist > 130.0f) {
@@ -1310,9 +1396,12 @@ int main(int argc, char **argv) {
             step_entity_vertical(&players[i].z, &players[i].vz, &players[i].grounded,
                                  terrain_surface_z_at(players[i].x, players[i].y), dt);
 
+            const bool inside_ring = (communal_fire_fuel > 0.0f)
+                && (distance_between(players[i].x, players[i].y, FIRE_X, FIRE_Y) < FIRE_SAFE_RADIUS);
             const float stam_step = p_moving
                 ? -roll_range_f(0.018f, 0.036f, frame ^ (uint32_t)(i * 313u))
-                : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u));
+                : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u))
+                    + (inside_ring ? 0.012f : 0.0f);
             players[i].survival.stamina = clampf(players[i].survival.stamina + stam_step, 0.0f, MAX_STAT_CAP);
         }
 
@@ -1321,10 +1410,12 @@ int main(int argc, char **argv) {
         camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
         communal_fire_fuel = clampf(communal_fire_fuel - roll_range_f(0.003f, 0.006f, frame ^ 0xA24BAED1u), 0.0f, MAX_STAT_CAP);
+        update_fire_animation(&fire_anim, communal_fire_fuel, phase, frame, dt);
+
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
             if (communal_fire_fuel > 0.0f &&
-                distance_between(players[i].x, players[i].y, 320.0f, 305.0f) < 90.0f) {
+                distance_between(players[i].x, players[i].y, FIRE_X, FIRE_Y) < FIRE_SAFE_RADIUS) {
                 const float warmth = roll_range_f(0.015f, 0.036f, frame ^ (uint32_t)(i * 613u));
                 players[i].survival.health = clampf(players[i].survival.health + warmth, 0.0f, MAX_STAT_CAP);
             }
@@ -1356,23 +1447,22 @@ int main(int argc, char **argv) {
         GRRLIB_SetLightAmbient(ambient[phase]);
         GRRLIB_SetLightDiff(0, (guVector){-5.0f, 10.0f, 7.0f},
                             30.0f, 1.0f, phase == 3 ? 0x7890C0FF : 0xFFF2D0FF);
-        const float fire_pulse = communal_fire_fuel > 0.0f
-            ? 0.72f + 0.18f * sinf((float)frame * 0.14f) : 0.0f;
         GRRLIB_SetLightDiff(1,
-                            (guVector){world_x(320.0f), terrain_surface_z_at(320.0f, 305.0f) + 1.6f, world_z(305.0f)},
-                            9.0f + communal_fire_fuel * 0.04f,
-                            fire_pulse * communal_fire_fuel / MAX_STAT_CAP,
-                            0xFF7424FF);
+                            (guVector){world_x(FIRE_X), terrain_surface_z_at(FIRE_X, FIRE_Y) + 1.6f, world_z(FIRE_Y)},
+                            fire_anim.radius,
+                            fire_anim.intensity,
+                            fire_anim.tier == 2 ? 0xFF8C32FF : 0xFF621CFF);
 
         draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y,
                                frame, grounds[phase], sky);
 
+        draw_protection_ring(FIRE_X, FIRE_Y, communal_fire_fuel, &fire_anim, frame);
         draw_target(players[0].target_x, players[0].target_y);
         for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
         for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
         draw_wolf(&wolf, false);
         draw_wolf(&big_wolf, true);
-        draw_fire(320.0f, 305.0f, terrain_surface_z_at(320.0f, 305.0f), communal_fire_fuel);
+        draw_fire(FIRE_X, FIRE_Y, terrain_surface_z_at(FIRE_X, FIRE_Y), communal_fire_fuel, &fire_anim);
         for (int i = 0; i < 8; ++i) {
             if (!dropped_items[i].active) continue;
             draw_box(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
