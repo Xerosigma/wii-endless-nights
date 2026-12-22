@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wiiuse/wpad.h>
+#include "audio.h"
 
 #ifndef SMOKE_TEST
 #define SMOKE_TEST 0
@@ -401,11 +402,12 @@ static void draw_bar(float x, float y, float width, float value, unsigned int co
 
 static void interact(float px, float py, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
-                     Survival *survival) {
+                     Survival *survival, AudioEngineState *audio) {
     for (int i = 0; i < tree_count; ++i) {
         if (trees[i].active && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
             trees[i].active = false;
             survival->wood += 2;
+            audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
             return;
         }
     }
@@ -413,23 +415,27 @@ static void interact(float px, float py, Entity *trees, int tree_count,
         if (rabbits[i].active && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
             rabbits[i].active = false;
             survival->meat += 1;
+            audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
             return;
         }
     }
     if (wolf->active && distance_between(px, py, wolf->x, wolf->y) < 48.0f) {
         wolf->active = false;
         survival->meat += 2;
+        audio_trigger_sfx(audio, AUDIO_SFX_SNARL);
         return;
     }
     if (big_wolf->active && distance_between(px, py, big_wolf->x, big_wolf->y) < 52.0f) {
         big_wolf->active = false;
         survival->meat += 3;
+        audio_trigger_sfx(audio, AUDIO_SFX_HOWL);
         return;
     }
     if (distance_between(px, py, 320.0f, 305.0f) < 75.0f &&
         survival->selected == 0 && survival->wood > 0) {
         --survival->wood;
         survival->fire_fuel = clampf(survival->fire_fuel + 35.0f, 0.0f, 100.0f);
+        audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
     }
 }
 
@@ -459,6 +465,10 @@ int main(int argc, char **argv) {
     WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
     WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
 
+    AudioEngineState audio;
+    audio_init(&audio);
+    audio_trigger_voice_cue(&audio, "ENDLESS NIGHTS");
+
     float player_x = 320.0f;
     float player_y = 390.0f;
     float target_x = player_x;
@@ -476,6 +486,7 @@ int main(int argc, char **argv) {
     float rabbit_direction = 1.0f;
     float player_facing_x = 1.0f;
     float player_facing_y = 0.0f;
+    int last_phase = -1;
 
     while (SYS_MainLoop()) {
         WPAD_ScanPads();
@@ -485,6 +496,13 @@ int main(int argc, char **argv) {
         const unsigned int phase_frames = SMOKE_TEST ? 180 : 900;
         const int phase = (frame / phase_frames) % 4;
         big_wolf.active = phase == 3 && survival.health > 0.0f;
+        if (phase != last_phase) {
+            last_phase = phase;
+            if (phase == 0) audio_trigger_sfx(&audio, AUDIO_SFX_ROOSTER);
+            else if (phase == 1) audio_trigger_sfx(&audio, AUDIO_SFX_BIRD2);
+            else if (phase == 2) audio_trigger_sfx(&audio, AUDIO_SFX_CRICKET);
+            else if (phase == 3) audio_trigger_sfx(&audio, AUDIO_SFX_HOWL);
+        }
 
 #if SMOKE_TEST
         pointer_valid = true;
@@ -534,17 +552,19 @@ int main(int argc, char **argv) {
                     else ++survival.meat;
                     dropped_items[i].active = false;
                     picked_up = true;
+                    audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
                     break;
                 }
             }
             if (!picked_up) {
                 interact(player_x, player_y, trees, 3, rabbits, 2,
-                         &wolf, &big_wolf, &survival);
+                         &wolf, &big_wolf, &survival, &audio);
             }
         }
         if ((buttons_down & WPAD_BUTTON_UP) && survival.selected == 1 && survival.meat > 0) {
             --survival.meat;
             survival.stamina = clampf(survival.stamina + 35.0f, 0.0f, 100.0f);
+            audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
         }
         if (buttons_down & WPAD_BUTTON_DOWN) {
             const bool can_drop = (survival.selected == 0 && survival.wood > 0)
@@ -559,12 +579,15 @@ int main(int argc, char **argv) {
                         };
                         if (survival.selected == 0) --survival.wood;
                         else --survival.meat;
+                        audio_trigger_sfx(&audio, AUDIO_SFX_KNOCK);
                         break;
                     }
                 }
             }
         }
 #endif
+
+        audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
 
         const float old_player_x = player_x;
         const float old_player_y = player_y;
