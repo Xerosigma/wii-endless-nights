@@ -105,8 +105,10 @@ jobs:
           sudo apt-get -o Dir::Cache::archives="$GITHUB_WORKSPACE/.apt-cache" \
             -o APT::Keep-Downloaded-Packages=true install -y \
             flatpak xvfb xauth imagemagick ffmpeg pulseaudio
-          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
+          if ! flatpak info --user org.DolphinEmu.dolphin-emu >/dev/null 2>&1; then
+            flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+            flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
+          fi
 
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
