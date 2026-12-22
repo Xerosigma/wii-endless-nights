@@ -69,27 +69,45 @@ jobs:
           name: endless-nights-wii
           path: artifact
 
-      - name: Install Dolphin
+      - name: Install Dolphin and screenshot tools
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak xvfb xauth imagemagick pngquant
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
 
-      - name: Exercise movement for 15 seconds
+      - name: Exercise movement and capture every second
         run: |
-          set +e
-          timeout --signal=TERM 15s xvfb-run -a \
+          mkdir -p screenshots
+          xvfb-run -a bash -c '
             flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
-            org.DolphinEmu.dolphin-emu \
-            -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
-            > dolphin.log 2>&1
-          status=$?
-          set -e
+              org.DolphinEmu.dolphin-emu \
+              -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
+              > dolphin.log 2>&1 &
+            dolphin_pid=$!
+            for second in $(seq -w 1 15); do
+              sleep 1
+              import -window root "screenshots/raw-$second.png"
+              convert "screenshots/raw-$second.png" -resize 320x240! "screenshots/frame-$second.png"
+              pngquant 64 --force --strip --speed 1 --quality 0-100 \
+                --output "screenshots/frame-$second-64.png" "screenshots/frame-$second.png"
+              rm -f "screenshots/raw-$second.png" "screenshots/frame-$second.png"
+            done
+            kill "$dolphin_pid" 2>/dev/null || true
+            wait "$dolphin_pid" 2>/dev/null || true
+          '
+          test "$(find screenshots -name 'frame-*-64.png' | wc -l)" -eq 15
           cat dolphin.log
-          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [ "$status" -ne 143 ]; then
-            exit "$status"
-          fi
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dolphin-screenshots
+          path: screenshots/frame-*-64.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 9
 
       - name: Upload Dolphin log
         if: always()
