@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ogc/timesupp.h>
+#include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 #include "audio.h"
 
