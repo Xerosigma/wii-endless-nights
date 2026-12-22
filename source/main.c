@@ -1124,8 +1124,8 @@ int main(int argc, char **argv) {
         }
         draw_pip_overlay(players, &mp_cam);
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
-        draw_bar(12, 40, 120, players[0].survival.health, 0xE43B44FF);
-        draw_bar(12, 53, 120, players[0].survival.stamina, 0xE6CC38FF);
+        draw_bar(230.0f, 452.0f, 180.0f, players[0].survival.health, 0xE43B44FF);
+        draw_bar(504.0f, 452.0f, 120.0f, players[0].survival.stamina, 0xE6CC38FF);
         draw_bar(12, 66, 120, communal_fire_fuel, 0xFF7A1AFF);
 
         for (int i = 1; i < MAX_PLAYERS; ++i) {
