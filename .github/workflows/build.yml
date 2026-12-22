@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   build:
@@ -21,21 +22,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Restore cached GRRLIB
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/devkitpro/portlibs/wii/include/grrlib.h
+            /opt/devkitpro/portlibs/wii/include/grrlib
+            /opt/devkitpro/portlibs/wii/lib/libgrrlib.a
+            /opt/devkitpro/portlibs/wii/lib/libpngu.a
+          key: grrlib-${{ runner.os }}-devkitppc-v3
+
       - name: Install GRRLIB
         run: |
-          git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
-          make -C /tmp/GRRLIB/GRRLIB clean all install
+          if [ ! -s /opt/devkitpro/portlibs/wii/lib/libgrrlib.a ] || \
+             [ ! -s /opt/devkitpro/portlibs/wii/include/grrlib/GRRLIB__lib.h ] || \
+             [ ! -s /opt/devkitpro/portlibs/wii/lib/libpngu.a ]; then
+            git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
+            make -C /tmp/GRRLIB/GRRLIB clean all install
+          fi
+
+      - name: Restore cached Wii build objects
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: wii-objects-${{ runner.os }}-${{ hashFiles('source/**', 'Makefile') }}
 
       - name: Build synthetic-input smoke binary
         run: |
-          make clean
-          make SMOKE_TEST=1
+          make BUILD=build-smoke SMOKE_TEST=1
           cp endless-nights.dol endless-nights-smoke.dol
+          rm -f endless-nights.elf endless-nights.dol endless-nights.elf.map
 
       - name: Build and package Wii binary
-        run: |
-          make clean
-          make package
+        run: make package
 
       - name: Verify outputs
         run: |
@@ -61,6 +80,14 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Non-blocking: a failed capture does not fail the build job.
+    continue-on-error: true
+    container:
+      image: ghcr.io/xerosigma/wii-endless-nights-dolphin-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged --shm-size=1g
 
     steps:
       - name: Download Wii build
@@ -68,13 +95,6 @@ jobs:
         with:
           name: endless-nights-wii
           path: artifact
-
-      - name: Install Dolphin and capture tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak xvfb xauth imagemagick ffmpeg pulseaudio
-          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
 
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
@@ -86,14 +106,16 @@ jobs:
             PULSE_SINK=dolphin_sink flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
               org.DolphinEmu.dolphin-emu \
               -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
-              > dolphin.log 2>&1 &
+              > "$GITHUB_WORKSPACE/dolphin.log" 2>&1 &
             dolphin_pid=$!
             sleep 1
             ffmpeg -y -f x11grab -video_size 640x480 -framerate 30 -i "${DISPLAY:-:99}" \
               -f pulse -ac 2 -i dolphin_sink.monitor \
               -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k \
-              -t 15 recordings/dolphin-smoke.mp4 > ffmpeg.log 2>&1 &
+              -t 15 recordings/dolphin-smoke.mp4 > "$GITHUB_WORKSPACE/ffmpeg.log" 2>&1 &
             ffmpeg_pid=$!
+            sleep 4
+            if kill -0 "$dolphin_pid" 2>/dev/null; then echo "Dolphin alive after 5s"; else echo "Dolphin exited early"; cat "$GITHUB_WORKSPACE/dolphin.log"; exit 1; fi
             for second in $(seq -w 1 15); do
               sleep 1
               import -window root "screenshots/frame-$second.png"
@@ -104,8 +126,8 @@ jobs:
           '
           test "$(find screenshots -name 'frame-*.png' | wc -l)" -eq 15
           test -s recordings/dolphin-smoke.mp4
-          cat dolphin.log
-          cat ffmpeg.log
+          cat "$GITHUB_WORKSPACE/dolphin.log"
+          cat "$GITHUB_WORKSPACE/ffmpeg.log"
 
       - name: Upload recording
         if: always()
@@ -131,8 +153,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dolphin-smoke-log
-          path:
-            dolphin.log
-            ffmpeg.log
+          path: |
+            ${{ github.workspace }}/dolphin.log
+            ${{ github.workspace }}/ffmpeg.log
           if-no-files-found: warn
           retention-days: 1

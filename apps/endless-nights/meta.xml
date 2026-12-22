@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Endless Nights</name>
+  <coder>Xerosigma</coder>
+  <version>0.0.1</version>
+  <release_date>20261222</release_date>
+  <short_description>Cooperative campfire survival.</short_description>
+  <long_description>Minimal Wii homebrew prototype and automated Dolphin smoke test.</long_description>
+</app>

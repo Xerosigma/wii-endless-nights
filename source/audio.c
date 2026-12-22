@@ -3,10 +3,13 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-#if defined(HW_RVL) && !defined(SMOKE_TEST)
+// SMOKE_TEST is always defined by the Makefile (as 0 or 1), so test its value.
+#if defined(HW_RVL) && !(SMOKE_TEST)
 #define ENDLESS_NIGHTS_USE_ASND 1
 #include <asndlib.h>
+#include <wiiuse/wpad.h>
 #else
 #define ENDLESS_NIGHTS_USE_ASND 0
 #endif
@@ -21,6 +24,66 @@
 #define AUDIO_MUSIC_CHUNK_SAMPLES 4096u
 #define AUDIO_MAX_SFX_SAMPLES (AUDIO_SAMPLE_RATE * 3u)
 #define AUDIO_MAX_VOICE_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
+
+/* Death-whistle tracks: raw 44.1 kHz mono s16le, embedded with .incbin. */
+#define DEATH_TRACKS_ENABLED 1
+/* Set to 1 to restore sound effects, voice cues, ambience, and Wiimote speaker. */
+#define AUDIO_SFX_ENABLED 1
+/* Ambient fire and weather bed. Rebuilt at most every 2 s, or when its level changes. */
+#define AUDIO_AMBIENT_ENABLED 1
+#define AUDIO_AMBIENT_REBUILD_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
+#define DEATH_PCM_RATE 44100
+#define DEATH_PRIMARY_VOICE AUDIO_MUSIC_VOICE
+#define DEATH_SHADOW_VOICE 5
+#define DEATH_DAY_VOLUME 200
+#define DEATH_NIGHT_VOL_MIN 40
+#define DEATH_NIGHT_VOL_MAX 255
+#define DEATH_NIGHT_RAMP_STEP 3
+
+#if ENDLESS_NIGHTS_USE_ASND && DEATH_TRACKS_ENABLED
+__asm__(
+    ".section .rodata\n"
+    ".balign 32\n"
+    ".global endless_death_primary_pcm\n"
+    "endless_death_primary_pcm:\n"
+    ".incbin \"../source/music/death_whistle_primary.pcm\"\n"
+    ".global endless_death_primary_pcm_end\n"
+    "endless_death_primary_pcm_end:\n"
+    ".balign 32\n"
+    ".global endless_death_shadow_pcm\n"
+    "endless_death_shadow_pcm:\n"
+    ".incbin \"../source/music/death_whistle_shadow.pcm\"\n"
+    ".global endless_death_shadow_pcm_end\n"
+    "endless_death_shadow_pcm_end:\n"
+    ".previous\n");
+extern const uint8_t endless_death_primary_pcm[];
+extern const uint8_t endless_death_primary_pcm_end[];
+extern const uint8_t endless_death_shadow_pcm[];
+extern const uint8_t endless_death_shadow_pcm_end[];
+
+typedef struct {
+    int vol_cur;
+    int vol_tgt;
+    int hold_frames;
+} DeathVoiceMix;
+
+static DeathVoiceMix s_death_mix[2];
+static bool s_death_started = false;
+static bool s_death_night = false;
+static uint32_t s_death_rng = 0x9E3779B9u;
+
+static uint32_t death_rand(void) {
+    s_death_rng ^= s_death_rng << 13;
+    s_death_rng ^= s_death_rng >> 17;
+    s_death_rng ^= s_death_rng << 5;
+    return s_death_rng;
+}
+
+static void death_play(int voice, const uint8_t *start, const uint8_t *end, int volume) {
+    ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)DEATH_PCM_RATE, 0,
+                  (void *)start, (s32)(end - start), volume, volume, NULL);
+}
+#endif
 
 typedef struct {
     float freq_hz;
@@ -48,20 +111,26 @@ static const AudioSfxSpec k_sfx_specs[AUDIO_SFX_COUNT] = {
     {"bird3",   0.68f, 1008u},
     {"door",    1.36f, 1009u},
     {"knock",   0.60f, 1010u},
-    {"slash",   0.42f, 1011u}
+    {"slash",   0.42f, 1011u},
+    {"craft",   0.54f, 1012u}
 };
 
 static AudioEngineState *s_active_state = NULL;
-static int s_next_sfx_voice = 0;
 
 #if ENDLESS_NIGHTS_USE_ASND
+static int s_next_sfx_voice = 0;
 static int16_t s_music_ring[2][AUDIO_MUSIC_CHUNK_SAMPLES] __attribute__((aligned(32)));
 static int s_music_bank = 0;
 static uint32_t s_music_sample_cursor = 0;
 static int16_t *s_sfx_pcm[AUDIO_SFX_COUNT] = {NULL};
+static int16_t *s_sfx_rev_pcm[AUDIO_SFX_COUNT] = {NULL};
 static size_t s_sfx_samples[AUDIO_SFX_COUNT] = {0};
+static int16_t *s_ambient_pcm = NULL;
+static size_t s_ambient_samples = 0;
 static int16_t *s_voice_pcm = NULL;
 static size_t s_voice_samples = 0;
+static uint8_t s_remote_slice_encoded[256] __attribute__((aligned(32)));
+static size_t s_remote_slice_len = 0;
 #endif
 
 static uint32_t lcg_next(uint32_t *state) {
@@ -79,6 +148,7 @@ static float clamp_f(float v, float lo, float hi) {
     return v;
 }
 
+#if ENDLESS_NIGHTS_USE_ASND
 static int16_t sample_melody_cycle(uint32_t sample_index, uint32_t phrase_samples, uint32_t pause_samples) {
     const uint32_t cycle_samples = phrase_samples * 2u + pause_samples;
     if (cycle_samples == 0u) return 0;
@@ -115,7 +185,6 @@ static int16_t sample_melody_cycle(uint32_t sample_index, uint32_t phrase_sample
     return 0;
 }
 
-#if ENDLESS_NIGHTS_USE_ASND
 static void fill_music_chunk(int16_t *dst, uint32_t phrase_samples, uint32_t pause_samples) {
     for (uint32_t i = 0; i < AUDIO_MUSIC_CHUNK_SAMPLES; ++i) {
         dst[i] = sample_melody_cycle(s_music_sample_cursor + i, phrase_samples, pause_samples);
@@ -157,10 +226,39 @@ void audio_init(AudioEngineState *state) {
         s_sfx_pcm[i] = (int16_t *)calloc(AUDIO_MAX_SFX_SAMPLES, sizeof(int16_t));
         if (s_sfx_pcm[i]) {
             s_sfx_samples[i] = audio_render_sfx_pcm((AudioSfxId)i, s_sfx_pcm[i], AUDIO_MAX_SFX_SAMPLES);
+            if (s_sfx_samples[i] > 1u && (i == AUDIO_SFX_SLASH || i == AUDIO_SFX_KNOCK || i == AUDIO_SFX_CRAFT)) {
+                s_sfx_rev_pcm[i] = (int16_t *)malloc(s_sfx_samples[i] * sizeof(int16_t));
+                if (s_sfx_rev_pcm[i]) {
+                    for (size_t k = 0; k < s_sfx_samples[i]; ++k) {
+                        s_sfx_rev_pcm[i][k] = s_sfx_pcm[i][s_sfx_samples[i] - 1u - k];
+                    }
+                }
+            }
         }
     }
+    s_ambient_samples = AUDIO_SAMPLE_RATE * 2u;
+    s_ambient_pcm = (int16_t *)calloc(s_ambient_samples, sizeof(int16_t));
 
     s_voice_pcm = (int16_t *)calloc(AUDIO_MAX_VOICE_SAMPLES, sizeof(int16_t));
+    if (s_sfx_pcm[AUDIO_SFX_SLASH] && s_sfx_samples[AUDIO_SFX_SLASH] > 0u) {
+        size_t copy_samples = s_sfx_samples[AUDIO_SFX_SLASH];
+        if (copy_samples > sizeof(s_remote_slice_encoded) * 2u) {
+            copy_samples = sizeof(s_remote_slice_encoded) * 2u;
+        }
+        s_remote_slice_len = (copy_samples + 1u) / 2u;
+        for (size_t i = 0; i < s_remote_slice_len; ++i) {
+            const uint8_t lo = (uint8_t)(((s_sfx_pcm[AUDIO_SFX_SLASH][i * 2u] >> 12) + 8) & 0x0F);
+            const uint8_t hi = (i * 2u + 1u < copy_samples)
+                ? (uint8_t)(((s_sfx_pcm[AUDIO_SFX_SLASH][i * 2u + 1u] >> 12) + 8) & 0x0F)
+                : 0u;
+            s_remote_slice_encoded[i] = (uint8_t)((hi << 4) | lo);
+        }
+    }
+#if DEATH_TRACKS_ENABLED
+    s_death_rng ^= (uint32_t)time(NULL) | 1u;
+    s_death_started = false;
+    s_death_night = false;
+#else
     s_music_sample_cursor = 0u;
     s_music_bank = 0;
     fill_music_chunk(s_music_ring[0], state->phrase_samples, state->pause_samples);
@@ -171,6 +269,7 @@ void audio_init(AudioEngineState *state) {
                   160, 160, music_voice_callback);
     ASND_AddVoice(AUDIO_MUSIC_VOICE, (void *)s_music_ring[1],
                   (s32)(AUDIO_MUSIC_CHUNK_SAMPLES * sizeof(int16_t)));
+#endif
     state->hardware_ready = true;
 #endif
 }
@@ -179,6 +278,9 @@ void audio_shutdown(AudioEngineState *state) {
 #if ENDLESS_NIGHTS_USE_ASND
     if (state && state->hardware_ready) {
         ASND_StopVoice(AUDIO_MUSIC_VOICE);
+#if DEATH_TRACKS_ENABLED
+        ASND_StopVoice(DEATH_SHADOW_VOICE);
+#endif
         for (int i = 0; i < AUDIO_SFX_VOICE_SLOTS; ++i) {
             ASND_StopVoice(AUDIO_SFX_VOICE_BASE + i);
         }
@@ -187,14 +289,82 @@ void audio_shutdown(AudioEngineState *state) {
     for (int i = 0; i < AUDIO_SFX_COUNT; ++i) {
         free(s_sfx_pcm[i]);
         s_sfx_pcm[i] = NULL;
+        free(s_sfx_rev_pcm[i]);
+        s_sfx_rev_pcm[i] = NULL;
         s_sfx_samples[i] = 0u;
     }
+    free(s_ambient_pcm);
+    s_ambient_pcm = NULL;
+    s_ambient_samples = 0u;
     free(s_voice_pcm);
     s_voice_pcm = NULL;
     s_voice_samples = 0u;
 #endif
     if (state) state->hardware_ready = false;
     if (s_active_state == state) s_active_state = NULL;
+}
+
+void audio_update_music(AudioEngineState *state, bool night) {
+#if ENDLESS_NIGHTS_USE_ASND && DEATH_TRACKS_ENABLED
+    if (!state || !state->hardware_ready) return;
+
+    if (!s_death_started) {
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_DAY_VOLUME, DEATH_DAY_VOLUME, 0 };
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, DEATH_DAY_VOLUME);
+        s_death_started = true;
+    }
+
+    if (night && !s_death_night) {
+        /* Dusk into night: restart both tracks together so they line up. */
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_NIGHT_VOL_MAX, DEATH_NIGHT_VOL_MAX, 0 };
+        s_death_mix[1] = (DeathVoiceMix){ 0, DEATH_NIGHT_VOL_MIN, 0 };
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, DEATH_NIGHT_VOL_MAX);
+        death_play(DEATH_SHADOW_VOICE, endless_death_shadow_pcm,
+                   endless_death_shadow_pcm_end, 0);
+    } else if (!night && s_death_night) {
+        ASND_StopVoice(DEATH_SHADOW_VOICE);
+        ASND_ChangeVolumeVoice(DEATH_PRIMARY_VOICE, DEATH_DAY_VOLUME, DEATH_DAY_VOLUME);
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_DAY_VOLUME, DEATH_DAY_VOLUME, 0 };
+    }
+    s_death_night = night;
+
+    /* Loop: restart a track when its voice has finished. */
+    if (ASND_StatusVoice(DEATH_PRIMARY_VOICE) == SND_UNUSED) {
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, night ? s_death_mix[0].vol_cur : DEATH_DAY_VOLUME);
+    }
+    if (night && ASND_StatusVoice(DEATH_SHADOW_VOICE) == SND_UNUSED) {
+        death_play(DEATH_SHADOW_VOICE, endless_death_shadow_pcm,
+                   endless_death_shadow_pcm_end, s_death_mix[1].vol_cur);
+    }
+
+    if (!night) return;
+
+    /* Night: each track gets its own random volume wander, so they drift apart. */
+    for (int v = 0; v < 2; ++v) {
+        DeathVoiceMix *m = &s_death_mix[v];
+        const int voice = (v == 0) ? DEATH_PRIMARY_VOICE : DEATH_SHADOW_VOICE;
+        if (m->hold_frames <= 0) {
+            const uint32_t span = (uint32_t)(DEATH_NIGHT_VOL_MAX - DEATH_NIGHT_VOL_MIN + 1);
+            m->vol_tgt = DEATH_NIGHT_VOL_MIN + (int)(death_rand() % span);
+            m->hold_frames = 60 + (int)(death_rand() % 240u);
+        }
+        --m->hold_frames;
+        if (m->vol_cur < m->vol_tgt) {
+            m->vol_cur += DEATH_NIGHT_RAMP_STEP;
+            if (m->vol_cur > m->vol_tgt) m->vol_cur = m->vol_tgt;
+        } else if (m->vol_cur > m->vol_tgt) {
+            m->vol_cur -= DEATH_NIGHT_RAMP_STEP;
+            if (m->vol_cur < m->vol_tgt) m->vol_cur = m->vol_tgt;
+        }
+        ASND_ChangeVolumeVoice(voice, m->vol_cur, m->vol_cur);
+    }
+#else
+    (void)state;
+    (void)night;
+#endif
 }
 
 void audio_set_playing(AudioEngineState *state, bool playing) {
@@ -220,23 +390,123 @@ void audio_tick(AudioEngineState *state, uint32_t frames) {
     }
 }
 
-void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
+void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
+    (void)seed;
+#if !AUDIO_SFX_ENABLED
+    (void)chan;
+    return;
+#endif
+#if ENDLESS_NIGHTS_USE_ASND
+    // Wii Remote speaker output is disabled: this toolchain's wiiuse headers do
+    // not declare WPAD_SetSpeaker. Main audio plays through the TV via ASND.
+    (void)chan;
+#else
+    (void)chan;
+#endif
+}
+
+void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t seed, bool allow_reverse) {
+#if !AUDIO_SFX_ENABLED
+    (void)state; (void)sfx; (void)seed; (void)allow_reverse;
+    return;
+#endif
     if (!state || sfx < 0 || sfx >= AUDIO_SFX_COUNT) return;
     state->active_sfx_mask |= (1u << (uint32_t)sfx);
     state->sfx_trigger_count[sfx] += 1u;
 
 #if ENDLESS_NIGHTS_USE_ASND
     if (state->hardware_ready && s_sfx_pcm[sfx] && s_sfx_samples[sfx] > 0u) {
+        uint32_t rng = seed ? seed : (0x9E3779B9u ^ state->frame);
+        const float jitter = (float)(lcg_next(&rng) & 0xFFFFu) / 65535.0f;
+        const float vol_scale = 0.20f + 0.80f * jitter; /* up to 80% differential */
+        /* Slash is quieter than the other effects. */
+        const float sfx_gain = (sfx == AUDIO_SFX_SLASH) ? 0.55f : 1.0f;
+        const int vol = (int)(220.0f * vol_scale * sfx_gain);
+        const bool use_rev = allow_reverse
+            && (sfx == AUDIO_SFX_SLASH || sfx == AUDIO_SFX_KNOCK || sfx == AUDIO_SFX_CRAFT)
+            && s_sfx_rev_pcm[sfx]
+            && ((lcg_next(&rng) % 5u) == 0u);
+        const int16_t *buf = use_rev ? s_sfx_rev_pcm[sfx] : s_sfx_pcm[sfx];
         const int voice = AUDIO_SFX_VOICE_BASE + (s_next_sfx_voice % AUDIO_SFX_VOICE_SLOTS);
         s_next_sfx_voice = (s_next_sfx_voice + 1) % AUDIO_SFX_VOICE_SLOTS;
         ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
-                      (void *)s_sfx_pcm[sfx], (s32)(s_sfx_samples[sfx] * sizeof(int16_t)),
-                      220, 220, NULL);
+                      (void *)buf, (s32)(s_sfx_samples[sfx] * sizeof(int16_t)),
+                      vol, vol, NULL);
     }
+#else
+    (void)seed;
+    (void)allow_reverse;
 #endif
 }
 
+void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire_fuel, float player_fire_dist) {
+    if (!state) return;
+#if !AUDIO_AMBIENT_ENABLED
+    (void)weather; (void)fire_fuel; (void)player_fire_dist;
+    return;
+#endif
+#if ENDLESS_NIGHTS_USE_ASND
+    if (!state->hardware_ready || !s_ambient_pcm || s_ambient_samples == 0u) return;
+    const float prox = clamp_f(1.0f - (player_fire_dist / 220.0f), 0.0f, 1.0f);
+    const float fire_gain = (fire_fuel > 0.0f) ? (0.14f * prox) : 0.0f;
+    const float wx_gain = (weather == WEATHER_CLEAR) ? 0.0f : (weather == WEATHER_SNOW ? 0.07f : 0.16f);
+    if (fire_gain <= 0.005f && wx_gain <= 0.005f) return;
+
+    /* Rebuild the 2-second bed only when its level changes or it is stale. */
+    static uint32_t s_ambient_built_at = 0u;
+    static float s_ambient_fire_built = -1.0f;
+    static float s_ambient_wx_built = -1.0f;
+    const bool level_changed = fabsf(fire_gain - s_ambient_fire_built) > 0.02f
+                            || fabsf(wx_gain - s_ambient_wx_built) > 0.02f;
+    const bool stale = (state->frame - s_ambient_built_at) >= AUDIO_AMBIENT_REBUILD_SAMPLES;
+    if (!level_changed && !stale) return;
+    s_ambient_built_at = state->frame;
+    s_ambient_fire_built = fire_gain;
+    s_ambient_wx_built = wx_gain;
+
+    uint32_t rng = 0x517CC1B7u ^ (uint32_t)weather;
+    float lp = 0.0f;
+    for (size_t i = 0; i < s_ambient_samples; ++i) {
+        const float t = (float)i / (float)AUDIO_SAMPLE_RATE;
+        const float n = lcg_unit(&rng);
+        lp = lp * 0.88f + n * 0.12f;
+        const float pop = (fabsf(n) > 0.94f) ? (n * 0.45f) : 0.0f;
+        const float fire_s = (lp * 0.55f + pop) * fire_gain;
+
+        float wx_s = 0.0f;
+        if (weather == WEATHER_RAIN) {
+            const float tick = (fabsf(n) > 0.82f) ? (n - lp) * 0.45f : 0.0f;
+            wx_s = (lp * 0.25f + tick) * wx_gain;
+        } else if (weather == WEATHER_HEAVY_WIND) {
+            const float gust = 0.5f + 0.5f * sinf(2.0f * (float)M_PI * 0.35f * t);
+            wx_s = lp * (0.5f + 0.5f * gust) * wx_gain;
+        } else if (weather == WEATHER_SNOW) {
+            wx_s = lp * 0.25f * wx_gain;
+        }
+        s_ambient_pcm[i] = (int16_t)(clamp_f(fire_s + wx_s, -1.0f, 1.0f) * 32767.0f);
+    }
+    const int voice = AUDIO_SFX_VOICE_BASE + AUDIO_SFX_VOICE_SLOTS - 1;
+    if (ASND_StatusVoice(voice) == SND_UNUSED) {
+        ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
+                      (void *)s_ambient_pcm, (s32)(s_ambient_samples * sizeof(int16_t)),
+                      120, 120, NULL);
+    }
+#else
+    (void)weather;
+    (void)fire_fuel;
+    (void)player_fire_dist;
+#endif
+}
+
+void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
+    audio_trigger_sfx_varied(state, sfx, state ? (state->frame * 2654435761u + (uint32_t)sfx) : 1u, false);
+}
+
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text) {
+#if !AUDIO_SFX_ENABLED
+    (void)state; (void)cue_text;
+    return;
+#endif
     if (!state || !cue_text || cue_text[0] == '\0') return;
     state->voice_utterance_count += 1u;
 
@@ -328,6 +598,13 @@ size_t audio_render_sfx_pcm(AudioSfxId sfx, int16_t *dst, size_t max_samples) {
                 sample = (noise - prev) * 0.7f;
                 prev = noise;
                 break;
+            case AUDIO_SFX_CRAFT: {
+                const float hit_t = fmodf(t, 0.17f);
+                const int ding_idx = (int)(t / 0.17f);
+                const float freq = (ding_idx == 0) ? 1860.0f : ((ding_idx == 1) ? 2140.0f : 2420.0f);
+                sample = (t < 0.51f) ? sinf(2.0f * (float)M_PI * freq * hit_t) * expf(-28.0f * hit_t) * 0.55f : 0.0f;
+                break;
+            }
         }
 
         const float out = clamp_f(sample * env, -1.0f, 1.0f);
