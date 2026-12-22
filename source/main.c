@@ -168,6 +168,7 @@ typedef struct {
     bool torch_lit;
     float torch_fuel;
     bool has_spear;
+    int spear_durability;
     bool has_compass;
     bool aiming_throw;
     int throw_charge_frames;
@@ -204,7 +205,8 @@ typedef struct {
     float x;
     float y;
     float z;
-    int type; // 0 = wood, 1 = meat, 2 = metal scrap
+    int type; // 0 = wood, 1 = meat, 2 = metal scrap, 3 = thrown spear
+    int durability;
     bool active;
 } DroppedItem;
 
@@ -816,7 +818,7 @@ static void draw_pointer(float x, float y) {
     GRRLIB_Rectangle(x - 1, y - 8, 3, 17, 0xFFFFFFFF, true);
 }
 
-static void draw_tree(const Entity *tree, TelemetryState *telemetry) {
+static void draw_tree(const Entity *tree, unsigned int frame, TelemetryState *telemetry) {
     const float wx = world_x(tree->x);
     const float wz = world_z(tree->y);
     const float base = tree->z;
@@ -831,8 +833,18 @@ static void draw_tree(const Entity *tree, TelemetryState *telemetry) {
     }
     GRRLIB_ObjectView(wx, base + 1.5f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawCylinder(0.30f, 3.0f, 10, true, 0x75401FFF);
-    GRRLIB_ObjectView(wx, base + 3.6f, wz, 0, 0, 0, 1.25f, 1.05f, 1.25f);
-    GRRLIB_DrawSphere(1.15f, 8, 8, true, 0x318C49FF);
+    const float fade_t = (tree->flee_timer > 0) ? clampf((float)tree->flee_timer / 30.0f, 0.0f, 1.0f) : 1.0f;
+    const float crown_scale = 0.35f + 0.90f * fade_t;
+    const unsigned char crown_alpha = (unsigned char)(clampf(fade_t, 0.15f, 1.0f) * 255.0f);
+    const unsigned int crown_color = (tree->flee_timer > 0)
+        ? (0x318C4900u | crown_alpha)
+        : 0x318C49FF;
+    if (tree->flee_timer > 0) GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+    GRRLIB_ObjectView(wx, base + 3.6f - (1.0f - fade_t) * 1.4f, wz,
+                      (1.0f - fade_t) * 24.0f * sinf((float)frame * 0.25f), 0, 0,
+                      crown_scale, crown_scale * 0.84f, crown_scale);
+    GRRLIB_DrawSphere(1.15f, 8, 8, true, crown_color);
+    if (tree->flee_timer > 0) GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
     if (telemetry) {
         telemetry->drawn_draws += 2;
         telemetry->drawn_prims += 168;
@@ -1075,7 +1087,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
                 if (!point_clear_of_pools(tx, ty)) continue;
                 Entity tree = {tx, ty, base_z, 0.0f, 1.5f, true, !harvested, tx, ty, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0};
-                draw_tree(&tree, telemetry);
+                draw_tree(&tree, frame, telemetry);
             }
 
             if ((chunk_hash(cx, cy, 20u) & 1u) == 0u && !(ov && ov->rabbit_dead)) {
@@ -1185,7 +1197,7 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
     const int counts[INV_SLOT_COUNT] = {
         survival->wood,
         survival->meat,
-        survival->has_spear ? 2 : 1,
+        survival->has_spear ? survival->spear_durability : 1,
         survival->bag_bonus + (survival->torch_lit ? 1 : 0) + (survival->has_compass ? 1 : 0)
     };
 
@@ -1304,7 +1316,7 @@ static void __attribute__((unused)) update_motion_plus_targeting(PlayerSlot *pla
 
 #define DROP_ITEM_CAPACITY 32
 
-static void spawn_dropped_item(DroppedItem *items, float x, float y, int type, unsigned int seed) {
+static void spawn_dropped_item_dur(DroppedItem *items, float x, float y, int type, int durability, unsigned int seed) {
     for (int d = 0; d < DROP_ITEM_CAPACITY; ++d) {
         if (!items[d].active) {
             const float angle = roll_range_f(0.0f, TWO_PI_F, seed ^ (uint32_t)(d * 97u));
@@ -1313,9 +1325,27 @@ static void spawn_dropped_item(DroppedItem *items, float x, float y, int type, u
             const float dy = clampf(y + sinf(angle) * dist, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
             items[d] = (DroppedItem){
                 dx, dy, terrain_surface_z_at(dx, dy) + 0.35f,
-                type, true
+                type, durability, true
             };
             return;
+        }
+    }
+}
+
+static void spawn_dropped_item(DroppedItem *items, float x, float y, int type, unsigned int seed) {
+    spawn_dropped_item_dur(items, x, y, type, 0, seed);
+}
+
+static void roll_spear_durability(Survival *survival, uint32_t seed, int player_idx) {
+    if (!survival || !survival->has_spear) return;
+    if (roll_die(6, seed) != 1) {
+        survival->spear_durability -= 1;
+        if (survival->spear_durability <= 0) {
+            survival->has_spear = false;
+            survival->spear_durability = 0;
+            char msg[64];
+            snprintf(msg, sizeof(msg), "%s spear broke!", player_name(player_idx));
+            push_event_log(0xE43B44FF, msg);
         }
     }
 }
@@ -1342,6 +1372,7 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (!survival->has_spear && survival->wood >= 3) {
             survival->wood -= 3;
             survival->has_spear = true;
+            survival->spear_durability = 6;
             audio_trigger_sfx_varied(audio, AUDIO_SFX_CRAFT, frame ^ 0xC0A1u, true);
             char craft_msg[64];
             snprintf(craft_msg, sizeof(craft_msg), "%s crafts spear!", player_name(player_idx));
@@ -1367,10 +1398,11 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
             audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
             if (trees[i].hp <= 0) {
                 trees[i].hp = 0;
-                trees[i].active = false;
+                trees[i].flee_timer = 30;
                 const int logs = roll_die(6, frame ^ (uint32_t)(i * 919u) ^ 0x22B2u);
                 spawn_dropped_burst(drops_out, trees[i].x, trees[i].y, 0, logs, frame ^ (uint32_t)(i * 1301u));
             }
+            roll_spear_durability(survival, frame ^ 0xD11u, player_idx);
             return;
         }
     }
@@ -1781,7 +1813,7 @@ int main(int argc, char **argv) {
     int day_count = 1;
     float communal_fire_fuel = 20.0f;
     FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
-    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0};
+    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, 0, false, false, false, 0};
     Entity trees[3] = {
         {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,roll_die(6, 11u)},
         {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,roll_die(6, 22u)},
@@ -1799,9 +1831,9 @@ int main(int argc, char **argv) {
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, false, 0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
-        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
-        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
+        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, 0, false, false, false, 0}},
+        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, 0, false, false, false, 0}},
+        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, 0, false, false, false, 0}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
@@ -1960,7 +1992,7 @@ int main(int argc, char **argv) {
             dropped_items[0] = (DroppedItem){
                 players[0].x + 12.0f, players[0].y,
                 terrain_surface_z_at(players[0].x + 12.0f, players[0].y),
-                0, true
+                0, 0, true
             };
             players[0].target_x = dropped_items[0].x;
             players[0].target_y = dropped_items[0].y;
@@ -2054,8 +2086,11 @@ int main(int argc, char **argv) {
                 if (players[i].survival.aiming_throw) {
                     const float tx = clampf(players[i].x + players[i].facing_x * 130.0f, 15.0f, SCREEN_W - 15.0f);
                     const float ty = clampf(players[i].y + players[i].facing_y * 130.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
-                    spawn_dropped_item(dropped_items, tx, ty, 2, frame ^ (uint32_t)(i * 997u));
+                    int dur = players[i].survival.spear_durability;
+                    if (roll_die(6, frame ^ 0xE22u) != 1) dur -= 1;
+                    spawn_dropped_item_dur(dropped_items, tx, ty, 3, dur, frame ^ (uint32_t)(i * 997u));
                     players[i].survival.has_spear = false;
+                    players[i].survival.spear_durability = 0;
                     audio_trigger_sfx_varied(&audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
                     audio_trigger_remote_slice_sfx(players[i].chan, frame);
                     players[i].survival.aiming_throw = false;
@@ -2119,7 +2154,7 @@ int main(int argc, char **argv) {
                             const float dy = players[i].y + players[i].facing_y * 24.0f;
                             dropped_items[d] = (DroppedItem) {
                                 dx, dy, terrain_surface_z_at(dx, dy),
-                                players[i].survival.selected, true
+                                players[i].survival.selected, 0, true
                             };
                             if (players[i].survival.selected == 0) --players[i].survival.wood;
                             else --players[i].survival.meat;
@@ -2184,7 +2219,15 @@ int main(int argc, char **argv) {
                     && distance_between(players[i].x, players[i].y, dropped_items[d].x, dropped_items[d].y) < 18.0f) {
                     if (dropped_items[d].type == 0) ++players[i].survival.wood;
                     else if (dropped_items[d].type == 1) ++players[i].survival.meat;
-                    else ++players[i].survival.scrap;
+                    else if (dropped_items[d].type == 2) ++players[i].survival.scrap;
+                    else {
+                        if (dropped_items[d].durability >= 2 && !players[i].survival.has_spear) {
+                            players[i].survival.has_spear = true;
+                            players[i].survival.spear_durability = dropped_items[d].durability;
+                        } else {
+                            ++players[i].survival.wood;
+                        }
+                    }
                     dropped_items[d].active = false;
                     audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
                 }
@@ -2356,7 +2399,12 @@ int main(int argc, char **argv) {
             draw_target(players[0].target_x, players[0].target_y);
             telemetry.drawn_draws++;
             telemetry.drawn_prims += 12;
-            for (int i = 0; i < 3; ++i) draw_tree(&trees[i], &telemetry);
+            for (int i = 0; i < 3; ++i) {
+                if (trees[i].active && trees[i].flee_timer > 0) {
+                    if (--trees[i].flee_timer <= 0) trees[i].active = false;
+                }
+                draw_tree(&trees[i], frame, &telemetry);
+            }
             for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i], &telemetry);
             draw_wolf(&wolf, false, &telemetry);
             draw_wolf(&big_wolf, true, &telemetry);
@@ -2371,11 +2419,12 @@ int main(int argc, char **argv) {
                 }
                 const unsigned int drop_color = (dropped_items[d].type == 0)
                     ? 0xA66534FF
-                    : (dropped_items[d].type == 1 ? 0xE88A9AFF : 0x8F9AA8FF);
+                    : (dropped_items[d].type == 1 ? 0xE88A9AFF
+                        : (dropped_items[d].type == 2 ? 0x8F9AA8FF : 0xD6DCE4FF));
                 draw_box_counted(dropped_items[d].x, dropped_items[d].y, dropped_items[d].z,
-                                 dropped_items[d].type == 0 ? 0.66f : 0.42f,
+                                 dropped_items[d].type == 0 ? 0.66f : (dropped_items[d].type == 3 ? 0.85f : 0.42f),
                                  0.24f,
-                                 dropped_items[d].type == 0 ? 0.24f : 0.42f,
+                                 dropped_items[d].type == 0 ? 0.24f : (dropped_items[d].type == 3 ? 0.16f : 0.42f),
                                  drop_color,
                                  &telemetry, 12);
             }
