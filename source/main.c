@@ -2583,9 +2583,12 @@ int main(int argc, char **argv) {
         camera_game_x = saved_cam_x;
         camera_game_y = saved_cam_y;
         camera_yaw_rad = saved_yaw;
-        GX_SetScissor(0, 0, 640, 480);
 
         GRRLIB_2dMode();
+        /* The final 3D pass leaves GX mapped to its player's half-screen.
+           Restore the full framebuffer before drawing global 2D overlays. */
+        GX_SetViewport(0.0f, 0.0f, SCREEN_W, SCREEN_H, 0.0f, 1.0f);
+        GX_SetScissor(0, 0, (u32)SCREEN_W, (u32)SCREEN_H);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active) draw_ballistic_arc(&players[i], camera_yaw_rad);
             if (players[i].active && players[i].pointer_valid) {
