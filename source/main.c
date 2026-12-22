@@ -24,6 +24,7 @@
 #define TWO_PI_F 6.28318530f
 
 #define MAX_PLAYERS 4
+#define MAX_STAT_CAP 90.0f
 #define CAMERA_SPLIT_DIST_PX 260.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
@@ -581,7 +582,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
 
 static void draw_bar(float x, float y, float width, float value, unsigned int color) {
     GRRLIB_Rectangle(x, y, width, 8, 0x15181FFF, true);
-    GRRLIB_Rectangle(x + 1, y + 1, (width - 2.0f) * clampf(value, 0.0f, 100.0f) / 100.0f,
+    GRRLIB_Rectangle(x + 1, y + 1, (width - 2.0f) * clampf(value, 0.0f, MAX_STAT_CAP) / MAX_STAT_CAP,
                      6, color, true);
 }
 
@@ -854,7 +855,7 @@ int main(int argc, char **argv) {
     bool pointer_valid = false;
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
-    Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0};
+    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0};
     Entity trees[3] = {
         {105,330,true,105,330,0,0,0,0,0,0,0},
         {515,315,true,515,315,0,0,0,0,0,0,0},
@@ -874,9 +875,9 @@ int main(int argc, char **argv) {
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, 320.0f, 390.0f, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
 
@@ -993,7 +994,7 @@ int main(int argc, char **argv) {
             }
             if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
                 --players[i].survival.meat;
-                players[i].survival.stamina = clampf(players[i].survival.stamina + 35.0f, 0.0f, 100.0f);
+                players[i].survival.stamina = clampf(players[i].survival.stamina + 30.0f, 0.0f, MAX_STAT_CAP);
                 audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
             }
             if (p_down & WPAD_BUTTON_DOWN) {
@@ -1043,20 +1044,20 @@ int main(int argc, char **argv) {
                 players[i].y = old_py;
             }
 #endif
-            if (p_moving) players[i].survival.stamina = clampf(players[i].survival.stamina - 0.025f, 0.0f, 100.0f);
-            else players[i].survival.stamina = clampf(players[i].survival.stamina + 0.012f, 0.0f, 100.0f);
+            if (p_moving) players[i].survival.stamina = clampf(players[i].survival.stamina - 0.025f, 0.0f, MAX_STAT_CAP);
+            else players[i].survival.stamina = clampf(players[i].survival.stamina + 0.012f, 0.0f, MAX_STAT_CAP);
         }
 
         update_multiplayer_camera(players, &mp_cam);
         camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
         camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
-        communal_fire_fuel = clampf(communal_fire_fuel - 0.004f, 0.0f, 100.0f);
+        communal_fire_fuel = clampf(communal_fire_fuel - 0.004f, 0.0f, MAX_STAT_CAP);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
             if (communal_fire_fuel > 0.0f &&
                 distance_between(players[i].x, players[i].y, 320.0f, 305.0f) < 90.0f) {
-                players[i].survival.health = clampf(players[i].survival.health + 0.025f, 0.0f, 100.0f);
+                players[i].survival.health = clampf(players[i].survival.health + 0.025f, 0.0f, MAX_STAT_CAP);
             }
         }
 
@@ -1091,7 +1092,7 @@ int main(int argc, char **argv) {
         GRRLIB_SetLightDiff(1,
                             (guVector){world_x(320.0f), 1.6f, world_z(305.0f)},
                             9.0f + communal_fire_fuel * 0.04f,
-                            fire_pulse * communal_fire_fuel / 100.0f,
+                            fire_pulse * communal_fire_fuel / MAX_STAT_CAP,
                             0xFF7424FF);
 
         draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y, frame, grounds[phase]);
