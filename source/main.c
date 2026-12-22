@@ -36,9 +36,9 @@
 #define MAX_PLAYERS 4
 #define MAX_STAT_CAP 90.0f
 #define INV_SLOT_COUNT 4
-#define CAMERA_SPLIT_DIST_PX 260.0f
+#define CAMERA_SPLIT_DIST_PX 500.0f
 #define IR_MOVE_DEADZONE_PX 24.0f
-#define CAMERA_REJOIN_DIST_PX 180.0f
+#define CAMERA_REJOIN_DIST_PX 400.0f
 
 #define EVENT_LOG_MAX 5
 #define EVENT_LOG_TTL_FRAMES 240
@@ -128,9 +128,14 @@ static void wpad_power_callback(s32 chan) {
 
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
-static int camera_yaw_step = 1;
-static float camera_target_yaw_rad = 45.0f * 0.0174532925f;
-static float camera_yaw_rad = 45.0f * 0.0174532925f;
+static int player_camera_yaw_step[MAX_PLAYERS] = {1, 1, 1, 1};
+static float player_camera_target_yaw_rad[MAX_PLAYERS] = {
+    CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD
+};
+static float player_camera_yaw_rad[MAX_PLAYERS] = {
+    CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD, CAMERA_YAW_STEP_RAD
+};
+static float camera_yaw_rad = CAMERA_YAW_STEP_RAD;
 
 static float wrap_angle_rad(float angle) {
     while (angle > PI_F) angle -= TWO_PI_F;
@@ -569,63 +574,150 @@ static void update_fire_animation(FireAnimState *fire, float fuel, int phase,
     fire->ring_alpha = lerpf(fire->ring_alpha, target_ring_alpha, 1.0f - expf(-6.0f * dt));
 }
 
+static bool camera_player_eligible(const PlayerSlot *player) {
+    return player->active && !player->reconnecting && player->survival.health > 0.0f;
+}
+
+static void transfer_camera_yaw(int old_driver, int new_driver) {
+    if (old_driver < 0 || old_driver >= MAX_PLAYERS ||
+        new_driver < 0 || new_driver >= MAX_PLAYERS ||
+        old_driver == new_driver) {
+        return;
+    }
+    player_camera_yaw_step[new_driver] = player_camera_yaw_step[old_driver];
+    player_camera_target_yaw_rad[new_driver] = player_camera_target_yaw_rad[old_driver];
+    player_camera_yaw_rad[new_driver] = player_camera_yaw_rad[old_driver];
+}
+
+static int camera_driver_for_player(const PlayerSlot players[MAX_PLAYERS],
+                                    const MultiplayerCameraState *cam,
+                                    int player_idx) {
+    if (!cam->split_active || cam->right_owner < 0 || cam->left_owner < 0) {
+        return cam->primary_idx;
+    }
+    const float left_dist = distance_between(players[player_idx].x, players[player_idx].y,
+                                             players[cam->left_owner].x, players[cam->left_owner].y);
+    const float right_dist = distance_between(players[player_idx].x, players[player_idx].y,
+                                              players[cam->right_owner].x, players[cam->right_owner].y);
+    return (left_dist <= right_dist) ? cam->left_owner : cam->right_owner;
+}
+
 static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
                                       MultiplayerCameraState *cam) {
-    int first = -1;
-    int second = -1;
+    int eligible[MAX_PLAYERS];
     int count = 0;
+    float sum_x = 0.0f;
+    float sum_y = 0.0f;
+    const int old_primary = cam->primary_idx;
+    const int old_left = cam->left_owner;
+    const int old_right = cam->right_owner;
+    const bool was_split = cam->split_active;
 
     for (int i = 0; i < MAX_PLAYERS; ++i) {
-        if (!players[i].active || players[i].reconnecting) continue;
-        if (first < 0) first = i;
-        else if (second < 0) second = i;
-        ++count;
+        if (!camera_player_eligible(&players[i])) continue;
+        eligible[count++] = i;
+        sum_x += players[i].x;
+        sum_y += players[i].y;
     }
 
     cam->active_count = count;
-    cam->primary_idx = (first >= 0) ? first : 0;
+    cam->primary_idx = (count > 0) ? eligible[0] : 0;
     cam->secondary_idx = -1;
     cam->separation_px = 0.0f;
 
-    if (count < 2) {
+    if (count == 0) {
+        cam->left_owner = 0;
+        cam->right_owner = -1;
+        cam->split_active = false;
+        cam->split_blend = clampf(cam->split_blend - 0.1f, 0.0f, 1.0f);
+        cam->divider_x = lerpf(cam->divider_x, SCREEN_W, 0.2f);
+        return;
+    }
+
+    cam->mid_x = sum_x / (float)count;
+    cam->mid_y = sum_y / (float)count;
+
+    if (count == 1) {
         cam->left_owner = cam->primary_idx;
         cam->right_owner = -1;
         cam->split_active = false;
         cam->split_blend = clampf(cam->split_blend - 0.1f, 0.0f, 1.0f);
         cam->divider_x = lerpf(cam->divider_x, SCREEN_W, 0.2f);
-        if (first >= 0) {
-            cam->mid_x = players[first].x;
-            cam->mid_y = players[first].y;
+        if (old_primary != cam->primary_idx &&
+            (old_primary < 0 || !camera_player_eligible(&players[old_primary]))) {
+            transfer_camera_yaw(old_primary, cam->primary_idx);
         }
         return;
     }
 
-    const float dist = distance_between(players[first].x, players[first].y,
-                                        players[second].x, players[second].y);
-    cam->separation_px = dist;
-    cam->mid_x = (players[first].x + players[second].x) * 0.5f;
-    cam->mid_y = (players[first].y + players[second].y) * 0.5f;
-    cam->secondary_idx = second;
-
-    if (cam->left_owner < 0 || !players[cam->left_owner].active || players[cam->left_owner].reconnecting) {
-        cam->left_owner = first;
-    }
-    if (cam->right_owner < 0 || !players[cam->right_owner].active || players[cam->right_owner].reconnecting || cam->right_owner == cam->left_owner) {
-        cam->right_owner = (cam->left_owner == first) ? second : first;
-    }
-    if (players[first].x > players[second].x + 24.0f && !cam->split_active) {
-        cam->left_owner = second;
-        cam->right_owner = first;
+    int anchor_a = eligible[0];
+    int anchor_b = eligible[1];
+    float farthest_dist = -1.0f;
+    for (int a = 0; a < count; ++a) {
+        for (int b = a + 1; b < count; ++b) {
+            const float dist = distance_between(players[eligible[a]].x, players[eligible[a]].y,
+                                                players[eligible[b]].x, players[eligible[b]].y);
+            if (dist > farthest_dist) {
+                farthest_dist = dist;
+                anchor_a = eligible[a];
+                anchor_b = eligible[b];
+            }
+        }
     }
 
-    if (!cam->split_active && dist > CAMERA_SPLIT_DIST_PX) {
+    int left_anchor = anchor_a;
+    int right_anchor = anchor_b;
+    if (players[left_anchor].x > players[right_anchor].x ||
+        (players[left_anchor].x == players[right_anchor].x && left_anchor > right_anchor)) {
+        left_anchor = anchor_b;
+        right_anchor = anchor_a;
+    }
+
+    int left_driver = -1;
+    int right_driver = -1;
+    for (int n = 0; n < count; ++n) {
+        const int i = eligible[n];
+        const float left_dist = distance_between(players[i].x, players[i].y,
+                                                 players[left_anchor].x, players[left_anchor].y);
+        const float right_dist = distance_between(players[i].x, players[i].y,
+                                                  players[right_anchor].x, players[right_anchor].y);
+        if (left_dist <= right_dist) {
+            if (left_driver < 0 || i < left_driver) left_driver = i;
+        } else {
+            if (right_driver < 0 || i < right_driver) right_driver = i;
+        }
+    }
+    if (left_driver < 0) left_driver = left_anchor;
+    if (right_driver < 0) right_driver = right_anchor;
+
+    cam->left_owner = left_driver;
+    cam->right_owner = right_driver;
+    cam->secondary_idx = right_driver;
+    cam->separation_px = farthest_dist;
+
+    if (!cam->split_active && farthest_dist > CAMERA_SPLIT_DIST_PX) {
         cam->split_active = true;
-    } else if (cam->split_active && dist < CAMERA_REJOIN_DIST_PX) {
+    } else if (cam->split_active && farthest_dist < CAMERA_REJOIN_DIST_PX) {
         cam->split_active = false;
     }
 
+    if (!was_split && cam->split_active) {
+        /* Both new viewports inherit the shared view angle, avoiding a jump. */
+        transfer_camera_yaw(old_primary, cam->left_owner);
+        transfer_camera_yaw(old_primary, cam->right_owner);
+    } else {
+        if (old_left != cam->left_owner &&
+            (old_left < 0 || !camera_player_eligible(&players[old_left]))) {
+            transfer_camera_yaw(old_left, cam->left_owner);
+        }
+        if (old_right != cam->right_owner &&
+            (old_right < 0 || !camera_player_eligible(&players[old_right]))) {
+            transfer_camera_yaw(old_right, cam->right_owner);
+        }
+    }
+
     const float target_blend = cam->split_active
-        ? smoothstep01(CAMERA_REJOIN_DIST_PX, CAMERA_SPLIT_DIST_PX, dist)
+        ? smoothstep01(CAMERA_REJOIN_DIST_PX, CAMERA_SPLIT_DIST_PX, farthest_dist)
         : 0.0f;
     const float alpha = 1.0f - expf(-8.0f * (1.0f / 60.0f));
     cam->split_blend += (target_blend - cam->split_blend) * alpha;
@@ -2007,8 +2099,9 @@ int main(int argc, char **argv) {
             players[0].survival.throw_charge_frames = 12;
             players[0].target_x = rabbits[0].x;
             players[0].target_y = rabbits[0].y;
-            players[1].target_x = clampf(players[1].x + 260.0f, 30.0f, SCREEN_W - 30.0f);
-            players[1].target_y = clampf(players[1].y - 120.0f, GROUND_TOP + 30.0f, SCREEN_H - 30.0f);
+            /* Deliberately leave the shared camera to exercise late split. */
+            players[1].target_x = players[1].x + 700.0f;
+            players[1].target_y = players[1].y;
         }
         if (frame < 55u) {
             const float fdx = rabbits[0].x - players[0].x;
@@ -2046,6 +2139,8 @@ int main(int argc, char **argv) {
         if (frame == 120u) {
             players[0].target_x = trees[0].x;
             players[0].target_y = trees[0].y;
+        }
+        if (frame == 300u) {
             players[1].target_x = trees[1].x;
             players[1].target_y = trees[1].y;
         }
@@ -2081,23 +2176,31 @@ int main(int argc, char **argv) {
             dropped_items[1].active = false;
             audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
         }
-        camera_yaw_step = (int)((frame / 105u) % 8u);
-        camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+        const int smoke_yaw_step = (int)((frame / 105u) % 8u);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            player_camera_yaw_step[i] = smoke_yaw_step;
+            player_camera_target_yaw_rad[i] = (float)smoke_yaw_step * CAMERA_YAW_STEP_RAD;
+        }
 #else
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
+            const int view_driver = telemetry.split_2x2_enabled
+                ? i
+                : camera_driver_for_player(players, &mp_cam, i);
             const float secondary_view_blend =
-                (i == mp_cam.secondary_idx) ? mp_cam.split_blend : 0.0f;
+                (mp_cam.split_active && view_driver == mp_cam.right_owner)
+                    ? mp_cam.split_blend : 0.0f;
             const float input_camera_x =
-                camera_game_x + (players[i].x - camera_game_x) * secondary_view_blend;
+                camera_game_x + (players[view_driver].x - camera_game_x) * secondary_view_blend;
             const float input_camera_y =
-                camera_game_y + (players[i].y - camera_game_y) * secondary_view_blend;
+                camera_game_y + (players[view_driver].y - camera_game_y) * secondary_view_blend;
+            const float input_camera_yaw = player_camera_yaw_rad[view_driver];
             float input_view_center_x = SCREEN_W * 0.5f;
             if (mp_cam.split_active && mp_cam.secondary_idx >= 0) {
                 const float divider = clampf(mp_cam.divider_x, 160.0f, 480.0f);
-                if (i == mp_cam.left_owner) {
+                if (view_driver == mp_cam.left_owner) {
                     input_view_center_x = divider * 0.5f;
-                } else if (i == mp_cam.right_owner) {
+                } else if (view_driver == mp_cam.right_owner) {
                     input_view_center_x = divider + (SCREEN_W - divider) * 0.5f;
                 }
             }
@@ -2121,7 +2224,7 @@ int main(int argc, char **argv) {
                         players[i].target_x = players[i].x;
                         players[i].target_y = players[i].y;
                     } else {
-                        const float yaw = camera_yaw_rad;
+                        const float yaw = input_camera_yaw;
                         players[i].target_x = input_camera_x + dx * cosf(yaw) + dy * sinf(yaw);
                         players[i].target_y = input_camera_y - dx * sinf(yaw) + dy * cosf(yaw);
                     }
@@ -2144,15 +2247,21 @@ int main(int argc, char **argv) {
                 players[i].target_x = players[i].x + players[i].facing_x * clamped_dist;
                 players[i].target_y = players[i].y + players[i].facing_y * clamped_dist;
             }
-            if (i == 0) {
+            if (i == view_driver) {
                 if (p_down & WPAD_BUTTON_PLUS) {
-                    camera_yaw_step = (camera_yaw_step + 1) & 7;
-                    camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+                    player_camera_yaw_step[view_driver] =
+                        (player_camera_yaw_step[view_driver] + 1) & 7;
+                    player_camera_target_yaw_rad[view_driver] =
+                        (float)player_camera_yaw_step[view_driver] * CAMERA_YAW_STEP_RAD;
                 }
                 if (p_down & WPAD_BUTTON_MINUS) {
-                    camera_yaw_step = (camera_yaw_step + 7) & 7;
-                    camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
+                    player_camera_yaw_step[view_driver] =
+                        (player_camera_yaw_step[view_driver] + 7) & 7;
+                    player_camera_target_yaw_rad[view_driver] =
+                        (float)player_camera_yaw_step[view_driver] * CAMERA_YAW_STEP_RAD;
                 }
+            }
+            if (i == 0) {
                 if ((WPAD_ButtonsHeld(WPAD_CHAN_0) & WPAD_BUTTON_B) && (p_down & WPAD_BUTTON_1)) {
                     telemetry.split_2x2_enabled = !telemetry.split_2x2_enabled;
                     if (telemetry.split_2x2_enabled) {
@@ -2425,8 +2534,12 @@ int main(int argc, char **argv) {
         }
 
         update_multiplayer_camera(players, &mp_cam);
-        camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * mp_cam.split_blend;
-        camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * mp_cam.split_blend;
+        const int shared_view_owner =
+            (mp_cam.left_owner >= 0) ? mp_cam.left_owner : mp_cam.primary_idx;
+        camera_game_x = mp_cam.mid_x +
+            (players[shared_view_owner].x - mp_cam.mid_x) * mp_cam.split_blend;
+        camera_game_y = mp_cam.mid_y +
+            (players[shared_view_owner].y - mp_cam.mid_y) * mp_cam.split_blend;
 
         communal_fire_fuel = clampf(communal_fire_fuel - roll_range_f(0.003f, 0.006f, frame ^ 0xA24BAED1u), 0.0f, MAX_STAT_CAP);
         update_fire_animation(&fire_anim, communal_fire_fuel, phase, frame, dt);
@@ -2443,9 +2556,14 @@ int main(int argc, char **argv) {
         GRRLIB_SetBackgroundColour((sky >> 24) & 255, (sky >> 16) & 255,
                                    (sky >> 8) & 255, 255);
 
-        const float yaw_delta = wrap_angle_rad(camera_target_yaw_rad - camera_yaw_rad);
         const float alpha = 1.0f - expf(-CAMERA_YAW_SMOOTH_RATE * dt);
-        camera_yaw_rad = wrap_angle_rad(camera_yaw_rad + yaw_delta * alpha);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            const float yaw_delta = wrap_angle_rad(
+                player_camera_target_yaw_rad[i] - player_camera_yaw_rad[i]);
+            player_camera_yaw_rad[i] = wrap_angle_rad(
+                player_camera_yaw_rad[i] + yaw_delta * alpha);
+        }
+        camera_yaw_rad = player_camera_yaw_rad[mp_cam.primary_idx];
         GRRLIB_Camera3dSettings(cosf(camera_yaw_rad) * 17.0f, 11.5f,
                                 sinf(camera_yaw_rad) * 17.0f,
                                 0, 1, 0, 0, 0.5f, 0);
@@ -2492,7 +2610,7 @@ int main(int argc, char **argv) {
                 owner_idx = vp;
                 camera_game_x = players[owner_idx].x;
                 camera_game_y = players[owner_idx].y;
-                camera_yaw_rad = wrap_angle_rad(saved_yaw + (float)vp * (PI_F * 0.5f));
+                camera_yaw_rad = player_camera_yaw_rad[owner_idx];
             } else if (use_lr_split) {
                 const int div_x = (int)clampf(mp_cam.divider_x, 160.0f, 480.0f);
                 if (vp == 0) {
@@ -2509,7 +2627,9 @@ int main(int argc, char **argv) {
                 }
                 camera_game_x = players[owner_idx].x;
                 camera_game_y = players[owner_idx].y;
-                camera_yaw_rad = saved_yaw;
+                camera_yaw_rad = player_camera_yaw_rad[owner_idx];
+            } else {
+                camera_yaw_rad = player_camera_yaw_rad[mp_cam.primary_idx];
             }
 
             GRRLIB_Camera3dSettings(cosf(camera_yaw_rad) * 17.0f, 11.5f,
@@ -2590,7 +2710,12 @@ int main(int argc, char **argv) {
         GX_SetViewport(0.0f, 0.0f, SCREEN_W, SCREEN_H, 0.0f, 1.0f);
         GX_SetScissor(0, 0, (u32)SCREEN_W, (u32)SCREEN_H);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
-            if (players[i].active) draw_ballistic_arc(&players[i], camera_yaw_rad);
+            const int overlay_driver = telemetry.split_2x2_enabled
+                ? i
+                : camera_driver_for_player(players, &mp_cam, i);
+            if (players[i].active) {
+                draw_ballistic_arc(&players[i], player_camera_yaw_rad[overlay_driver]);
+            }
             if (players[i].active && players[i].pointer_valid) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
             }
@@ -2607,7 +2732,8 @@ int main(int argc, char **argv) {
             GRRLIB_Rectangle(490.0f + i * 14.0f, 22.0f, 10.0f, 3.0f,
                              i == phase ? 0xFFD34EFF : 0x50545CFF, true);
         }
-        draw_skyrim_compass(camera_yaw_rad, players[0].survival.has_compass);
+        draw_skyrim_compass(player_camera_yaw_rad[mp_cam.primary_idx],
+                            players[mp_cam.primary_idx].survival.has_compass);
 
         float recon_y = 40.0f;
         for (int i = 0; i < MAX_PLAYERS; ++i) {
