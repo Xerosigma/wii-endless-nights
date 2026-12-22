@@ -38,7 +38,19 @@
 #define CAMERA_SPLIT_DIST_PX 260.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
-#define SWING_ACCEL_THRESHOLD_SQ 5.2f
+#define RECONNECT_GRACE_FRAMES 600
+#define WPAD_POWER_BUTTON 1
+
+static volatile bool g_power_exit_requested = false;
+
+static void console_power_callback(void) {
+    g_power_exit_requested = true;
+}
+
+static void wpad_power_callback(s32 chan) {
+    (void)chan;
+    g_power_exit_requested = true;
+}
 #define SWING_COOLDOWN_FRAMES 18
 #define GYRO_SMOOTH_DEADZONE_RAD_S 0.14f
 #define GYRO_TARGET_GAIN_PX 42.0f
@@ -170,6 +182,9 @@ static ChunkOverride *find_chunk_override(int cx, int cy, bool create) {
 typedef struct {
     int chan;
     bool active;
+    bool reconnecting;
+    int reconnect_frames;
+    bool wpad_configured;
     float x;
     float y;
     float z;
@@ -482,7 +497,7 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     int count = 0;
 
     for (int i = 0; i < MAX_PLAYERS; ++i) {
-        if (!players[i].active) continue;
+        if (!players[i].active || players[i].reconnecting) continue;
         if (first < 0) first = i;
         else if (second < 0) second = i;
         ++count;
@@ -513,10 +528,10 @@ static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
     cam->mid_y = (players[first].y + players[second].y) * 0.5f;
     cam->secondary_idx = second;
 
-    if (cam->left_owner < 0 || !players[cam->left_owner].active) {
+    if (cam->left_owner < 0 || !players[cam->left_owner].active || players[cam->left_owner].reconnecting) {
         cam->left_owner = first;
     }
-    if (cam->right_owner < 0 || !players[cam->right_owner].active || cam->right_owner == cam->left_owner) {
+    if (cam->right_owner < 0 || !players[cam->right_owner].active || players[cam->right_owner].reconnecting || cam->right_owner == cam->left_owner) {
         cam->right_owner = (cam->left_owner == first) ? second : first;
     }
     if (players[first].x > players[second].x + 24.0f && !cam->split_active) {
@@ -1546,6 +1561,8 @@ int main(int argc, char **argv) {
     WPAD_Init();
     WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
     WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
+    SYS_SetPowerCallback(console_power_callback);
+    WPAD_SetPowerButtonCallback(wpad_power_callback);
 
     AudioEngineState audio;
     audio_init(&audio);
@@ -1571,10 +1588,10 @@ int main(int argc, char **argv) {
     int last_phase = -1;
 
     PlayerSlot players[MAX_PLAYERS] = {
-        {WPAD_CHAN_0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_0, true, false, 0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
+        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
@@ -1582,7 +1599,7 @@ int main(int argc, char **argv) {
     uint64_t last_ticks = gettime();
     float smoothed_frame_ms = 16.67f;
 
-    while (SYS_MainLoop()) {
+    while (SYS_MainLoop() && !g_power_exit_requested) {
         const uint64_t now_ticks = gettime();
         const float frame_ms = clampf((float)ticks_to_millisecs(now_ticks - last_ticks), 1.0f, 200.0f);
         last_ticks = now_ticks;
@@ -1604,9 +1621,33 @@ int main(int argc, char **argv) {
         if (buttons_down & WPAD_BUTTON_HOME) break;
 
 #if !SMOKE_TEST
-        for (int i = 1; i < MAX_PLAYERS; ++i) {
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
             uint32_t pad_type = 0;
-            players[i].active = (WPAD_Probe(players[i].chan, &pad_type) != WPAD_ERR_NO_CONTROLLER);
+            const s32 probe = WPAD_Probe(players[i].chan, &pad_type);
+            if (probe == WPAD_ERR_NO_CONTROLLER) {
+                if (players[i].active) {
+                    players[i].reconnecting = true;
+                    players[i].reconnect_frames++;
+                    players[i].pointer_valid = false;
+                    players[i].motion_plus_active = false;
+                    if (players[i].reconnect_frames >= RECONNECT_GRACE_FRAMES) {
+                        players[i].active = false;
+                        players[i].reconnecting = false;
+                        players[i].wpad_configured = false;
+                    }
+                }
+            } else {
+                if (!players[i].wpad_configured || players[i].reconnecting) {
+                    WPAD_SetDataFormat(players[i].chan, WPAD_FMT_BTNS_ACC_IR);
+                    WPAD_SetVRes(players[i].chan, 640, 480);
+                    players[i].wpad_configured = true;
+                    players[i].gyro_yaw_offset_px = 0.0f;
+                    players[i].gyro_pitch_offset_px = 0.0f;
+                }
+                players[i].active = true;
+                players[i].reconnecting = false;
+                players[i].reconnect_frames = 0;
+            }
         }
 #endif
 
@@ -1660,6 +1701,20 @@ int main(int argc, char **argv) {
         if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
             interact(players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, &players[0].survival, &audio, frame);
+        }
+        if (frame == 320u) {
+            dropped_items[0] = (DroppedItem){
+                players[0].x + 12.0f, players[0].y,
+                terrain_surface_z_at(players[0].x + 12.0f, players[0].y),
+                0, true
+            };
+            players[0].target_x = dropped_items[0].x;
+            players[0].target_y = dropped_items[0].y;
+        }
+        if (frame >= 335u && frame < 370u && dropped_items[0].active) {
+            ++players[0].survival.wood;
+            dropped_items[0].active = false;
+            audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
         }
         camera_yaw_step = (int)((frame / 105u) % 8u);
         camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
@@ -2016,11 +2071,20 @@ int main(int argc, char **argv) {
         }
         draw_pip_overlay(players, &mp_cam);
 
-        // Top-left title + secondary players
+        // Top-left title + reconnect status + secondary players
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
+        float recon_y = 38.0f;
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (players[i].active && players[i].reconnecting) {
+                char r_label[28];
+                snprintf(r_label, sizeof(r_label), "RECONNECTING P%d", i + 1);
+                draw_text(r_label, 12, recon_y, 1, 0xFFD34EFF);
+                recon_y += 12.0f;
+            }
+        }
         for (int i = 1; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
-            const float hud_y = 38.0f + (float)(i - 1) * 18.0f;
+            const float hud_y = recon_y + (float)(i - 1) * 18.0f;
             char p_label[16];
             snprintf(p_label, sizeof(p_label), "P%d W%d M%d", i + 1,
                      players[i].survival.wood, players[i].survival.meat);
