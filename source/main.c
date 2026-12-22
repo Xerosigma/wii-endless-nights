@@ -73,7 +73,6 @@ static void __attribute__((unused)) tick_event_log(void) {
 }
 
 static void draw_text(const char *text, float x, float y, float scale, unsigned int color);
-static void draw_hotbar_slot_badge(const Survival *survival, int slot_index, float x, float y);
 
 static void draw_event_log(float x, float y) {
     int visible = 0;
@@ -180,6 +179,8 @@ typedef struct {
     bool aiming_throw;
     int throw_charge_frames;
 } Survival;
+
+static void draw_hotbar_slot_badge(const Survival *survival, int slot_index, float x, float y);
 
 typedef struct {
     float ax;
