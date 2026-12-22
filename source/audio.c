@@ -4,7 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(HW_RVL) && !defined(SMOKE_TEST)
+// SMOKE_TEST is always defined by the Makefile (as 0 or 1), so test its value.
+#if defined(HW_RVL) && !(SMOKE_TEST)
 #define ENDLESS_NIGHTS_USE_ASND 1
 #include <asndlib.h>
 #include <wiiuse/wpad.h>

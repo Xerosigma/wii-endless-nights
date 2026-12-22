@@ -81,15 +81,15 @@ static void draw_event_log(float x, float y) {
     }
     if (visible == 0) return;
 
-    const float box_w = 124.0f;
-    const float line_h = 6.0f;
+    const float box_w = 200.0f;
+    const float line_h = 10.0f;
     const float box_h = (float)visible * line_h + 4.0f;
     GRRLIB_Rectangle(x, y, box_w, box_h, 0x0E141CA8, true);
 
     float row_y = y + 2.0f;
     for (int i = 0; i < EVENT_LOG_MAX; ++i) {
         if (!g_event_log[i].active) continue;
-        draw_text(g_event_log[i].text, x + 3.0f, row_y, 0.5f, g_event_log[i].color);
+        draw_text(g_event_log[i].text, x + 4.0f, row_y + 1.0f, 1.0f, g_event_log[i].color);
         row_y += line_h;
     }
 }
@@ -1298,7 +1298,7 @@ static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
         survival->bag_bonus + (survival->torch_lit ? 1 : 0) + (survival->has_compass ? 1 : 0)
     };
     const unsigned int border = player->active ? player->color : 0x666A72FF;
-    const float height = 58.0f;
+    const float height = 66.0f;
 
     GRRLIB_Rectangle(x, y, width, height, 0x0E141CC8, true);
     GRRLIB_Rectangle(x, y, width, 1.0f, border, true);
@@ -1311,8 +1311,8 @@ static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
     draw_text(player_label, x + 5.0f, y + 7.0f, 1.0f, border);
 
     const float slot_w = 27.0f;
-    const float slot_h = 14.0f;
-    const float gap = 2.0f;
+    const float slot_h = 18.0f;
+    const float gap = 3.0f;
     const float start_x = x + 31.0f;
     for (int i = 0; i < INV_SLOT_COUNT; ++i) {
         const float sx = start_x + (float)i * (slot_w + gap);
@@ -1326,14 +1326,14 @@ static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
         else if (i == 1) snprintf(label, sizeof(label), "M%d", counts[i]);
         else if (i == 2) snprintf(label, sizeof(label), survival->has_spear ? "SP" : "AX");
         else snprintf(label, sizeof(label), survival->has_compass ? "CP" : (survival->torch_lit ? "TR" : "BG"));
-        draw_text(label, sx + 3.0f, y + 9.0f, 0.5f, 0xFFFFFFFF);
+        draw_text(label, sx + 3.0f, y + 10.0f, 1.0f, 0xFFFFFFFF);
     }
 
     const float bar_x = x + 6.0f;
     const float bar_w = width - 12.0f;
-    draw_compact_bar(bar_x, y + 27.0f, bar_w, survival->health, 0xE43B44FF);
-    draw_compact_bar(bar_x, y + 37.0f, bar_w, survival->stamina, 0xE6CC38FF);
-    draw_compact_bar(bar_x, y + 47.0f, bar_w,
+    draw_compact_bar(bar_x, y + 30.0f, bar_w, survival->health, 0xE43B44FF);
+    draw_compact_bar(bar_x, y + 42.0f, bar_w, survival->stamina, 0xE6CC38FF);
+    draw_compact_bar(bar_x, y + 54.0f, bar_w,
                      survival->torch_lit ? survival->torch_fuel : communal_fire_fuel,
                      0xFF7A1AFF);
 }
@@ -3066,7 +3066,7 @@ int main(int argc, char **argv) {
         const float panel_width = 154.0f;
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             draw_player_hud_panel(&players[i], i,
-                                  6.0f + (float)i * 158.0f, 416.0f,
+                                  6.0f + (float)i * 158.0f, 408.0f,
                                   panel_width, communal_fire_fuel);
         }
 
