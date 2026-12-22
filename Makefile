@@ -10,8 +10,9 @@ TARGET      := endless-nights
 BUILD       := build
 SOURCES     := source
 INCLUDES    :=
+SMOKE_TEST  ?= 0
 
-CFLAGS      := -g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE)
+CFLAGS      := -g -O2 -Wall -Wextra -DSMOKE_TEST=$(SMOKE_TEST) $(MACHDEP) $(INCLUDE)
 CXXFLAGS    := $(CFLAGS)
 LDFLAGS     := -g $(MACHDEP) -Wl,-Map,$(notdir $@).map
 LIBS        := -lgrrlib -lpngu `$(PREFIX)pkg-config freetype2 libpng libjpeg --libs` -lfat -lwiiuse -lbte -logc -lm

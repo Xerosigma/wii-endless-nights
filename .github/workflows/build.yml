@@ -26,12 +26,21 @@ jobs:
           git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
           make -C /tmp/GRRLIB/GRRLIB clean all install
 
-      - name: Build and package
-        run: make clean package
+      - name: Build synthetic-input smoke binary
+        run: |
+          make clean
+          make SMOKE_TEST=1
+          cp endless-nights.dol endless-nights-smoke.dol
+
+      - name: Build and package Wii binary
+        run: |
+          make clean
+          make package
 
       - name: Verify outputs
         run: |
           test -s endless-nights.dol
+          test -s endless-nights-smoke.dol
           test -s endless-nights-wii.zip
           $DEVKITPPC/bin/powerpc-eabi-size endless-nights.elf
 
@@ -41,13 +50,14 @@ jobs:
           name: endless-nights-wii
           path: |
             endless-nights.dol
+            endless-nights-smoke.dol
             endless-nights.elf
             endless-nights-wii.zip
             dist/apps/endless-nights/
           if-no-files-found: error
 
   dolphin-smoke:
-    name: Dolphin Boot Smoke Test
+    name: Dolphin Input Smoke Test
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -66,10 +76,14 @@ jobs:
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
 
-      - name: Boot for 15 seconds
+      - name: Exercise movement for 15 seconds
         run: |
           set +e
-          timeout --signal=TERM 15s xvfb-run -a             flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro"             org.DolphinEmu.dolphin-emu             -b -e "$GITHUB_WORKSPACE/artifact/endless-nights.dol"             > dolphin.log 2>&1
+          timeout --signal=TERM 15s xvfb-run -a \
+            flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
+            org.DolphinEmu.dolphin-emu \
+            -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
+            > dolphin.log 2>&1
           status=$?
           set -e
           cat dolphin.log
