@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   build:
@@ -79,6 +80,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    container:
+      image: ghcr.io/xerosigma/wii-endless-nights-dolphin-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged --shm-size=1g
 
     steps:
       - name: Download Wii build
@@ -86,33 +93,6 @@ jobs:
         with:
           name: endless-nights-wii
           path: artifact
-
-      - name: Restore cached Dolphin Flatpak
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/share/flatpak
-          key: dolphin-flatpak-${{ runner.os }}-stable-v1
-          restore-keys: |
-            dolphin-flatpak-${{ runner.os }}-
-
-      - name: Restore cached APT packages
-        uses: actions/cache@v4
-        with:
-          path: .apt-cache
-          key: dolphin-apt-${{ runner.os }}-capture-v1
-
-      - name: Install Dolphin and capture tools
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/.apt-cache/partial"
-          chmod -R 777 "$GITHUB_WORKSPACE/.apt-cache"
-          sudo apt-get update
-          sudo apt-get -o Dir::Cache::archives="$GITHUB_WORKSPACE/.apt-cache" \
-            -o APT::Keep-Downloaded-Packages=true install -y \
-            flatpak xvfb xauth imagemagick ffmpeg pulseaudio
-          if ! flatpak info --user org.DolphinEmu.dolphin-emu >/dev/null 2>&1; then
-            flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-            flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
-          fi
 
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
