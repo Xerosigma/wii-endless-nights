@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ogc/lwp_watchdog.h>
+#include <ogc/timesupp.h>
+#include <time.h>
 #include <wiiuse/wpad.h>
 #include "audio.h"
 
@@ -60,7 +62,7 @@ static void push_event_log(uint32_t color, const char *text) {
     g_event_log[0].active = true;
 }
 
-static void tick_event_log(void) {
+static void __attribute__((unused)) tick_event_log(void) {
     for (int i = 0; i < EVENT_LOG_MAX; ++i) {
         if (!g_event_log[i].active) continue;
         if (--g_event_log[i].ttl <= 0) {
@@ -68,6 +70,8 @@ static void tick_event_log(void) {
         }
     }
 }
+
+static void draw_text(const char *text, float x, float y, float scale, unsigned int color);
 
 static void draw_event_log(float x, float y) {
     int visible = 0;
@@ -79,7 +83,7 @@ static void draw_event_log(float x, float y) {
     const float box_w = 248.0f;
     const float line_h = 12.0f;
     const float box_h = (float)visible * line_h + 6.0f;
-    draw_rect(x, y, box_w, box_h, 0x0E141CA8);
+    GRRLIB_Rectangle(x, y, box_w, box_h, 0x0E141CA8, true);
 
     float row_y = y + 4.0f;
     for (int i = 0; i < EVENT_LOG_MAX; ++i) {
@@ -1720,7 +1724,25 @@ int main(int argc, char **argv) {
 #endif
 
         const unsigned int phase_frames = SMOKE_TEST ? 180 : 900;
-        const int phase = (frame / phase_frames) % 4;
+        int phase = (int)((frame / phase_frames) % 4u);
+#if !SMOKE_TEST
+        {
+            static const int phase_durations_sec[4] = { 30, 135, 15, 90 };
+            const int cycle_sec = 30 + 135 + 15 + 90;
+            time_t now_sec = time(NULL);
+            if (now_sec <= 0) {
+                now_sec = (time_t)ticks_to_secs(SYS_Time());
+            }
+            if (now_sec > 0) {
+                int pos = (int)(now_sec % (time_t)cycle_sec);
+                if (pos < 0) pos += cycle_sec;
+                if (pos < phase_durations_sec[0]) phase = 0;
+                else if (pos < phase_durations_sec[0] + phase_durations_sec[1]) phase = 1;
+                else if (pos < phase_durations_sec[0] + phase_durations_sec[1] + phase_durations_sec[2]) phase = 2;
+                else phase = 3;
+            }
+        }
+#endif
         if (phase != 3) {
             big_wolf.active = false;
         } else if (!big_wolf.active && players[0].survival.health > 0.0f) {
@@ -2184,6 +2206,8 @@ int main(int argc, char **argv) {
 
         // Bottom-right stamina bar
         draw_bar(504.0f, 452.0f, 120.0f, players[0].survival.stamina, 0xE6CC38FF);
+
+        tick_event_log();
 
         GRRLIB_Render();
         ++frame;
