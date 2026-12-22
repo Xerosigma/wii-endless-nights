@@ -1472,276 +1472,10 @@ static void spawn_dropped_burst(DroppedItem *items, float x, float y, int type, 
     }
 }
 
-typedef struct {
-    int action; // 0 = none, 1 = feed fire, 2 = light torch, 3 = craft spear, 4 = craft compass, 5 = chop tree, 6 = hunt rabbit, 7 = hunt wolf, 8 = hunt big wolf, 9 = fish, 10 = scrap, 11 = eat meat
-    char label[28];
-    float world_x;
-    float world_y;
-    float world_z;
-    unsigned int color;
-} ResolvedInteraction;
-
-static ResolvedInteraction resolve_interaction(
-    int player_idx, uint32_t player_color,
-    float px, float py, float pz,
-    const Entity *trees, int tree_count,
-    const Entity *rabbits, int rabbit_count,
-    const Entity *wolf, const Entity *big_wolf,
-    const Survival *survival, float communal_fire_fuel,
-    unsigned int frame) {
-    ResolvedInteraction out = {0, "", px, py, pz + 2.25f, player_color};
-
-    if (survival->selected == 1 && survival->meat > 0) {
-        out.action = 11;
-        snprintf(out.label, sizeof(out.label), "UP - EAT MEAT");
-        return out;
-    }
-
-    if (fabsf(pz - terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y)) <= 2.2f
-        && distance_between(px, py, FIRE_X + 34.0f, FIRE_Y) < 52.0f) {
-        if (!survival->has_spear && survival->wood >= 3) {
-            out.action = 3;
-            snprintf(out.label, sizeof(out.label), "B - CRAFT SPEAR");
-            out.world_x = FIRE_X + 34.0f;
-            out.world_y = FIRE_Y;
-            out.world_z = terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y) + 1.8f;
-            out.color = 0xC0C6CEFF;
-            return out;
-        }
-        if (!survival->has_compass && survival->scrap >= 2) {
-            out.action = 4;
-            snprintf(out.label, sizeof(out.label), "B - CRAFT COMPASS");
-            out.world_x = FIRE_X + 34.0f;
-            out.world_y = FIRE_Y;
-            out.world_z = terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y) + 1.8f;
-            out.color = 0xFFD34EFF;
-            return out;
-        }
-    }
-
-    const float reach = survival->has_spear ? 76.0f : 50.0f;
-    for (int i = 0; i < tree_count; ++i) {
-        if (trees[i].active && fabsf(pz - trees[i].z) <= 2.2f
-            && distance_between(px, py, trees[i].x, trees[i].y) < reach) {
-            out.action = 5;
-            snprintf(out.label, sizeof(out.label), "B - CHOP TREE");
-            out.world_x = trees[i].x;
-            out.world_y = trees[i].y;
-            out.world_z = trees[i].z + 3.4f;
-            out.color = 0x7CFF9EFF;
-            return out;
-        }
-    }
-    for (int i = 0; i < rabbit_count; ++i) {
-        if (rabbits[i].active && fabsf(pz - rabbits[i].z) <= 2.0f
-            && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
-            out.action = 6;
-            snprintf(out.label, sizeof(out.label), "B - HUNT RABBIT");
-            out.world_x = rabbits[i].x;
-            out.world_y = rabbits[i].y;
-            out.world_z = rabbits[i].z + 1.5f;
-            out.color = 0xE88A9AFF;
-            return out;
-        }
-    }
-    if (wolf->active && fabsf(pz - wolf->z) <= 2.0f
-        && distance_between(px, py, wolf->x, wolf->y) < 48.0f) {
-        out.action = 7;
-        snprintf(out.label, sizeof(out.label), "B - HUNT WOLF");
-        out.world_x = wolf->x;
-        out.world_y = wolf->y;
-        out.world_z = wolf->z + 1.9f;
-        out.color = 0xFF7A66FF;
-        return out;
-    }
-    if (big_wolf->active && fabsf(pz - big_wolf->z) <= 2.2f
-        && distance_between(px, py, big_wolf->x, big_wolf->y) < 52.0f) {
-        out.action = 8;
-        snprintf(out.label, sizeof(out.label), "B - HUNT BIG WOLF");
-        out.world_x = big_wolf->x;
-        out.world_y = big_wolf->y;
-        out.world_z = big_wolf->z + 2.3f;
-        out.color = 0xFF4B4BFF;
-        return out;
-    }
-
-    if (fabsf(pz - terrain_surface_z_at(FIRE_X, FIRE_Y)) <= 2.2f
-        && distance_between(px, py, FIRE_X, FIRE_Y) < 75.0f) {
-        if (survival->selected == 0 && survival->wood > 0) {
-            out.action = 1;
-            snprintf(out.label, sizeof(out.label), "B - FEED FIRE");
-            out.world_x = FIRE_X;
-            out.world_y = FIRE_Y;
-            out.world_z = terrain_surface_z_at(FIRE_X, FIRE_Y) + 2.1f;
-            out.color = 0xFF9A3CFF;
-            return out;
-        }
-        if (survival->selected == 3 && communal_fire_fuel > 0.0f) {
-            out.action = 2;
-            snprintf(out.label, sizeof(out.label), "B - LIGHT TORCH");
-            out.world_x = FIRE_X;
-            out.world_y = FIRE_Y;
-            out.world_z = terrain_surface_z_at(FIRE_X, FIRE_Y) + 2.1f;
-            out.color = 0xFFD34EFF;
-            return out;
-        }
-    }
-
-    const int center_x = (int)floorf(px / CHUNK_SIZE);
-    const int center_y = (int)floorf(py / CHUNK_SIZE);
-    for (int cy = center_y - 1; cy <= center_y + 1; ++cy) {
-        for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
-            const float origin_x = (float)cx * CHUNK_SIZE;
-            const float origin_y = (float)cy * CHUNK_SIZE;
-            const float base_z = chunk_base_z(cx, cy);
-            if (fabsf(pz - base_z) > 2.2f) continue;
-            const ChunkOverride *ov = find_chunk_override(cx, cy, false);
-            for (uint32_t slot = 0; slot < 3; ++slot) {
-                if (ov && (ov->tree_mask & (1u << slot))) continue;
-                const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
-                const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
-                if (!point_clear_of_pools(tx, ty)) continue;
-                if (distance_between(px, py, tx, ty) < 50.0f) {
-                    out.action = 5;
-                    snprintf(out.label, sizeof(out.label), "B - CHOP TREE");
-                    out.world_x = tx;
-                    out.world_y = ty;
-                    out.world_z = base_z + 3.4f;
-                    out.color = 0x7CFF9EFF;
-                    return out;
-                }
-            }
-            const ChunkPoolSpec pool = make_chunk_pool(cx, cy);
-            if (pool.has_pool) {
-                for (int fi = 0; fi < pool.fish_count; ++fi) {
-                    if (ov && (ov->fish_mask & (1u << fi))) continue;
-                    const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 14.0f;
-                    const float fx = pool.fish_x[fi] + cosf(pool.fish_angle[fi]) * swim;
-                    const float fy = pool.fish_y[fi] + sinf(pool.fish_angle[fi]) * swim;
-                    if (distance_between(px, py, fx, fy) < 36.0f) {
-                        out.action = 9;
-                        snprintf(out.label, sizeof(out.label), "B - CATCH FISH");
-                        out.world_x = fx;
-                        out.world_y = fy;
-                        out.world_z = base_z + 1.2f;
-                        out.color = 0x7CE8FFFF;
-                        return out;
-                    }
-                }
-            }
-            if ((chunk_hash(cx, cy, 411u) % 5u) == 0u && !(ov && (ov->scrap_mask & 1u))) {
-                const float sx = origin_x + 44.0f + hash_unit(cx, cy, 412u) * (CHUNK_SIZE - 88.0f);
-                const float sy = origin_y + 44.0f + hash_unit(cx, cy, 413u) * (CHUNK_SIZE - 88.0f);
-                if (point_clear_of_pools(sx, sy) && distance_between(px, py, sx, sy) < reach) {
-                    out.action = 10;
-                    snprintf(out.label, sizeof(out.label), "B - PICK UP SCRAP");
-                    out.world_x = sx;
-                    out.world_y = sy;
-                    out.world_z = base_z + 1.3f;
-                    out.color = 0x8F9AA8FF;
-                    return out;
-                }
-            }
-        }
-    }
-    (void)player_idx;
-    return out;
-}
-
-static void draw_projected_player_prompts(const PlayerSlot players[MAX_PLAYERS],
-                                            const MultiplayerCameraState *mp_cam,
-                                            const TelemetryState *telemetry,
-                                            const Entity *trees, int tree_count,
-                                            const Entity *rabbits, int rabbit_count,
-                                            const Entity *wolf, const Entity *big_wolf,
-                                            float communal_fire_fuel,
-                                            unsigned int frame) {
-    const bool use_lr_split = !telemetry->split_2x2_enabled && mp_cam->split_active && mp_cam->secondary_idx >= 0;
-    const float div_x = clampf(mp_cam->divider_x, 160.0f, 480.0f);
-
-    for (int i = 0; i < MAX_PLAYERS; ++i) {
-        if (!players[i].active || players[i].survival.health <= 0.0f) continue;
-        const ResolvedInteraction res = resolve_interaction(
-            i, players[i].color, players[i].x, players[i].y, players[i].z,
-            trees, tree_count, rabbits, rabbit_count, wolf, big_wolf,
-            &players[i].survival, communal_fire_fuel, frame);
-        if (res.action == 0 || res.action == 11) continue;
-
-        float vx = 0.0f, vy = 0.0f, vw = SCREEN_W, vh = SCREEN_H;
-        int driver = mp_cam->primary_idx;
-        if (telemetry->split_2x2_enabled) {
-            vx = (float)((i % 2) * 320);
-            vy = (float)((i / 2) * 240);
-            vw = 320.0f;
-            vh = 240.0f;
-            driver = i;
-        } else if (use_lr_split) {
-            driver = camera_driver_for_player(players, mp_cam, i);
-            if (driver == mp_cam->right_owner) {
-                vx = div_x;
-                vw = SCREEN_W - div_x;
-            } else {
-                vx = 0.0f;
-                vw = div_x;
-            }
-        }
-
-        const float cam_x = (telemetry->split_2x2_enabled || use_lr_split)
-            ? players[driver].x
-            : camera_game_x;
-        const float cam_y = (telemetry->split_2x2_enabled || use_lr_split)
-            ? players[driver].y
-            : camera_game_y;
-        const float yaw = player_camera_yaw_rad[driver];
-        const float head_z = players[i].z + 2.25f;
-
-        const float rel_x = (players[i].x - cam_x) / 28.0f;
-        const float rel_z = (players[i].y - cam_y) / 28.0f;
-        const float rx = rel_x * cosf(yaw) - rel_z * sinf(yaw);
-        const float rz = rel_x * sinf(yaw) + rel_z * cosf(yaw);
-        const float ry = head_z - 1.25f;
-
-        float sx = vx + vw * 0.5f + rx * 28.0f;
-        float sy = vy + vh * 0.52f - rz * 14.0f - ry * 24.0f;
-        sx = clampf(sx, vx + 8.0f, vx + vw - 92.0f);
-        sy = clampf(sy, vy + 10.0f, vy + vh - 24.0f);
-
-        GRRLIB_Rectangle(sx - 2.0f, sy - 2.0f, 88.0f, 12.0f, 0x0C1018D0, true);
-        draw_text(res.label, sx, sy, 0.7f, res.color);
-    }
-}
-
-static void draw_bench_overlay(const PlayerSlot *player, bool bench_open, int bench_recipe_idx) {
-    if (!bench_open || !player->active) return;
-    const float bx = 170.0f;
-    const float by = 148.0f;
-    const float bw = 300.0f;
-    const float bh = 122.0f;
-
-    GRRLIB_Rectangle(bx, by, bw, bh, 0x0E141CE8, true);
-    GRRLIB_Rectangle(bx, by, bw, 2.0f, 0xFFD34EFF, true);
-    draw_text("CRAFTING BENCH  [1/2 CYCLE  B BUILD]", bx + 12.0f, by + 10.0f, 1.0f, 0xFFD34EFF);
-
-    const char *names[2] = { "SPEAR", "COMPASS" };
-    const char *costs[2] = { "NEEDS: 3 WOOD", "NEEDS: 2 SCRAP" };
-    const bool have[2] = {
-        player->survival.wood >= 3 && !player->survival.has_spear,
-        player->survival.scrap >= 2 && !player->survival.has_compass
-    };
-
-    for (int r = 0; r < 2; ++r) {
-        const float ry = by + 34.0f + (float)r * 38.0f;
-        const bool sel = (bench_recipe_idx == r);
-        GRRLIB_Rectangle(bx + 12.0f, ry, bw - 24.0f, 30.0f, sel ? 0x263248FF : 0x171E2BFF, true);
-        draw_text(names[r], bx + 20.0f, ry + 5.0f, 1.0f, sel ? 0xFFFFFFFF : 0xA8B2C2FF);
-        draw_text(costs[r], bx + 20.0f, ry + 18.0f, 0.8f, have[r] ? 0x7CFF9EFF : 0xFF7A66FF);
-    }
-}
-
 static void __attribute__((unused)) interact(int player_idx, uint32_t player_color,
                      float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
-                     DroppedItem *drops_out, Survival *survival, float *communal_fire_fuel, AudioEngineState *audio, unsigned int frame) {
+                     DroppedItem *drops_out, Survival *survival, AudioEngineState *audio, unsigned int frame) {
     const float reach = survival->has_spear ? 76.0f : 50.0f;
     const int dmg = survival->has_spear ? 3 : ((survival->selected == 2) ? 2 : 1);
     char msg[64];
@@ -1833,26 +1567,14 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (survival->selected == 0 && survival->wood > 0) {
             --survival->wood;
             const float fuel_gain = roll_range_f(24.0f, 42.0f, frame ^ (uint32_t)(px * 13.0f) ^ 0x51A7u);
-            if (communal_fire_fuel) {
-                *communal_fire_fuel = clampf(*communal_fire_fuel + fuel_gain, 0.0f, MAX_STAT_CAP);
-                survival->fire_fuel = *communal_fire_fuel;
-            } else {
-                survival->fire_fuel = clampf(survival->fire_fuel + fuel_gain, 0.0f, MAX_STAT_CAP);
-            }
+            survival->fire_fuel = clampf(survival->fire_fuel + fuel_gain, 0.0f, MAX_STAT_CAP);
             audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
-            char feed_msg[64];
-            snprintf(feed_msg, sizeof(feed_msg), "%s feeds the fire.", player_name(player_idx));
-            push_event_log(0xFF9A3CFF, feed_msg);
             return;
         }
-        const float active_fuel = communal_fire_fuel ? *communal_fire_fuel : survival->fire_fuel;
-        if (survival->selected == 3 && active_fuel > 0.0f) {
+        if (survival->selected == 3 && survival->fire_fuel > 0.0f) {
             survival->torch_lit = true;
             survival->torch_fuel = TORCH_MAX_FUEL;
             audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
-            char torch_msg[64];
-            snprintf(torch_msg, sizeof(torch_msg), "%s lights a torch.", player_name(player_idx));
-            push_event_log(0xFFD34EFF, torch_msg);
             return;
         }
     }
@@ -2231,8 +1953,6 @@ int main(int argc, char **argv) {
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
 
-    bool bench_open = false;
-    int bench_recipe_idx = 0;
     uint64_t last_ticks = gettime();
     float smoothed_frame_ms = 16.67f;
     double cycle_clock_sec = (double)(time(NULL) > 0 ? (time(NULL) % 270) : 0);
@@ -2414,7 +2134,7 @@ int main(int argc, char **argv) {
         }
         if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
             interact(1, players[1].color, players[1].x, players[1].y, players[1].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, dropped_items, &players[1].survival, &communal_fire_fuel, &audio, frame);
+                     &wolf, &big_wolf, dropped_items, &players[1].survival, &audio, frame);
         }
         if (frame == 120u) {
             players[0].target_x = trees[0].x;
@@ -2426,9 +2146,9 @@ int main(int argc, char **argv) {
         }
         if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
             interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, dropped_items, &players[0].survival, &communal_fire_fuel, &audio, frame);
+                     &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
             interact(1, players[1].color, players[1].x, players[1].y, players[1].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, dropped_items, &players[1].survival, &communal_fire_fuel, &audio, frame);
+                     &wolf, &big_wolf, dropped_items, &players[1].survival, &audio, frame);
         }
         if (frame == 320u) {
             dropped_items[0] = (DroppedItem){
@@ -2562,29 +2282,6 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            const bool near_bench =
-                fabsf(players[i].z - terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y)) <= 2.2f
-                && distance_between(players[i].x, players[i].y, FIRE_X + 34.0f, FIRE_Y) < 52.0f;
-            if (i == 0 && bench_open) {
-                if (p_down & WPAD_BUTTON_1) bench_recipe_idx = (bench_recipe_idx + 1) % 2;
-                if (p_down & WPAD_BUTTON_2) bench_recipe_idx = (bench_recipe_idx + 1) % 2;
-                if (p_down & WPAD_BUTTON_B) {
-                    if (bench_recipe_idx == 0 && !players[i].survival.has_spear && players[i].survival.wood >= 3) {
-                        players[i].survival.wood -= 3;
-                        players[i].survival.has_spear = true;
-                        players[i].survival.spear_durability = 6;
-                        audio_trigger_sfx_varied(&audio, AUDIO_SFX_CRAFT, frame ^ 0xC0A1u, true);
-                        push_event_log(0xC0C6CEFF, "Player one crafts spear!");
-                    } else if (bench_recipe_idx == 1 && !players[i].survival.has_compass && players[i].survival.scrap >= 2) {
-                        players[i].survival.scrap -= 2;
-                        players[i].survival.has_compass = true;
-                        audio_trigger_sfx_varied(&audio, AUDIO_SFX_CRAFT, frame ^ 0xC0A2u, true);
-                        push_event_log(0xFFD34EFF, "Player one crafts compass!");
-                    }
-                    bench_open = false;
-                }
-                continue;
-            }
             if (p_down & WPAD_BUTTON_1) {
                 players[i].survival.selected = (players[i].survival.selected + 1) % INV_SLOT_COUNT;
             }
@@ -2595,16 +2292,15 @@ int main(int argc, char **argv) {
                 Survival slot_view = players[i].survival;
                 slot_view.fire_fuel = communal_fire_fuel;
                 interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
-                         &wolf, &big_wolf, dropped_items, &slot_view, &communal_fire_fuel, &audio, frame);
+                         &wolf, &big_wolf, dropped_items, &slot_view, &audio, frame);
                 players[i].survival.wood = slot_view.wood;
                 players[i].survival.meat = slot_view.meat;
                 players[i].survival.scrap = slot_view.scrap;
                 players[i].survival.has_spear = slot_view.has_spear;
-                players[i].survival.spear_durability = slot_view.spear_durability;
                 players[i].survival.has_compass = slot_view.has_compass;
                 players[i].survival.torch_lit = slot_view.torch_lit;
                 players[i].survival.torch_fuel = slot_view.torch_fuel;
-                players[i].survival.fire_fuel = communal_fire_fuel;
+                communal_fire_fuel = slot_view.fire_fuel;
             }
             if (p_held & WPAD_BUTTON_B) {
                 players[i].survival.throw_charge_frames++;
@@ -2635,10 +2331,6 @@ int main(int argc, char **argv) {
                 players[i].survival.throw_charge_frames = 0;
             }
             if (p_down & WPAD_BUTTON_B) {
-                if (i == 0 && near_bench && !bench_open) {
-                    bench_open = true;
-                    continue;
-                }
                 CapsuleCollider pickup_capsule = make_capsule(
                     players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 12, 12,
                     players[i].z + players[i].half_height, players[i].half_height);
@@ -2664,16 +2356,15 @@ int main(int argc, char **argv) {
                     Survival slot_view = players[i].survival;
                     slot_view.fire_fuel = communal_fire_fuel;
                     interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
-                             &wolf, &big_wolf, dropped_items, &slot_view, &communal_fire_fuel, &audio, frame);
+                             &wolf, &big_wolf, dropped_items, &slot_view, &audio, frame);
                     players[i].survival.wood = slot_view.wood;
                     players[i].survival.meat = slot_view.meat;
                     players[i].survival.scrap = slot_view.scrap;
                     players[i].survival.has_spear = slot_view.has_spear;
-                    players[i].survival.spear_durability = slot_view.spear_durability;
                     players[i].survival.has_compass = slot_view.has_compass;
                     players[i].survival.torch_lit = slot_view.torch_lit;
                     players[i].survival.torch_fuel = slot_view.torch_fuel;
-                    players[i].survival.fire_fuel = communal_fire_fuel;
+                    communal_fire_fuel = slot_view.fire_fuel;
                 }
             }
             if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
@@ -3029,10 +2720,6 @@ int main(int argc, char **argv) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
             }
         }
-        draw_projected_player_prompts(players, &mp_cam, &telemetry,
-                                      trees, 3, rabbits, 2, &wolf, &big_wolf,
-                                      communal_fire_fuel, frame);
-        draw_bench_overlay(&players[0], bench_open, bench_recipe_idx);
         // Global HUD spans all camera views.
         draw_event_log(6.0f, 6.0f);
         draw_text("ENDLESS NIGHTS", 240.0f, 8.0f, 1.0f, 0xFFFFFFFF);
