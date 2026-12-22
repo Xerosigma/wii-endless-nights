@@ -98,6 +98,8 @@ static const char *player_name(int idx) {
         default: return "Player";
     }
 }
+#define RECONNECT_GRACE_FRAMES 600
+#define SWING_ACCEL_THRESHOLD_SQ 5.2f
 #define WPAD_POWER_BUTTON 1
 
 static volatile bool g_power_exit_requested = false;
@@ -196,6 +198,9 @@ typedef struct {
     int type;
     bool active;
 } DroppedItem;
+
+static int roll_die(int sides, uint32_t seed);
+static uint32_t chunk_hash(int chunk_x, int chunk_y, uint32_t salt);
 
 typedef struct {
     int cx;
