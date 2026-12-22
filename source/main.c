@@ -661,14 +661,15 @@ static void draw_pip_overlay(const PlayerSlot players[MAX_PLAYERS],
     GRRLIB_Rectangle(x, y, w, h, fill_color, true);
 
     if (w > 24.0f && h > 24.0f) {
-        const float rel_x = clampf((p2->x - p1->x) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
-        const float rel_y = clampf((p2->y - p1->y) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
+        /* The secondary view follows P2; show P1 relative to that center. */
+        const float rel_x = clampf((p1->x - p2->x) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
+        const float rel_y = clampf((p1->y - p2->y) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
         const float cx = x + w * 0.5f;
         const float cy = y + h * 0.5f;
 
-        GRRLIB_Rectangle(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, p1->color, true);
+        GRRLIB_Rectangle(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, p2->color, true);
         GRRLIB_Rectangle(cx + rel_x * w - 4.0f, cy + rel_y * h - 4.0f,
-                         8.0f, 8.0f, p2->color, true);
+                         8.0f, 8.0f, p1->color, true);
         draw_text("P2 PIP", x + 6.0f, y + 6.0f, 1, 0xFFFFFFFF);
     }
 }
@@ -2063,6 +2064,12 @@ int main(int argc, char **argv) {
 #else
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
+            const float secondary_view_blend =
+                (i == mp_cam.secondary_idx) ? mp_cam.split_blend : 0.0f;
+            const float input_camera_x =
+                camera_game_x + (players[i].x - camera_game_x) * secondary_view_blend;
+            const float input_camera_y =
+                camera_game_y + (players[i].y - camera_game_y) * secondary_view_blend;
             update_motion_plus_targeting(&players[i], 1.0f / 60.0f);
             unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
             unsigned int p_held = WPAD_ButtonsHeld(players[i].chan);
@@ -2079,16 +2086,16 @@ int main(int argc, char **argv) {
                     const float dx = (p_ir.x - SCREEN_W * 0.5f) + (players[i].motion_plus_active ? players[i].gyro_yaw_offset_px : 0.0f);
                     const float dy = (p_ir.y - 300.0f) + (players[i].motion_plus_active ? players[i].gyro_pitch_offset_px : 0.0f);
                     const float yaw = camera_yaw_rad;
-                    players[i].target_x = camera_game_x + dx * cosf(yaw) + dy * sinf(yaw);
-                    players[i].target_y = camera_game_y - dx * sinf(yaw) + dy * cosf(yaw);
+                    players[i].target_x = input_camera_x + dx * cosf(yaw) + dy * sinf(yaw);
+                    players[i].target_y = input_camera_y - dx * sinf(yaw) + dy * cosf(yaw);
                 }
             }
             if (players[i].survival.aiming_throw && players[i].pointer_valid) {
                 const float aim_dx = (players[i].pointer_x - SCREEN_W * 0.5f);
                 const float aim_dy = (players[i].pointer_y - 300.0f);
                 const float yaw = camera_yaw_rad;
-                const float world_aim_x = camera_game_x + aim_dx * cosf(yaw) + aim_dy * sinf(yaw);
-                const float world_aim_y = camera_game_y - aim_dx * sinf(yaw) + aim_dy * cosf(yaw);
+                const float world_aim_x = input_camera_x + aim_dx * cosf(yaw) + aim_dy * sinf(yaw);
+                const float world_aim_y = input_camera_y - aim_dx * sinf(yaw) + aim_dy * cosf(yaw);
                 const float fdx = world_aim_x - players[i].x;
                 const float fdy = world_aim_y - players[i].y;
                 const float flen = sqrtf(fdx * fdx + fdy * fdy);
@@ -2381,8 +2388,8 @@ int main(int argc, char **argv) {
         }
 
         update_multiplayer_camera(players, &mp_cam);
-        camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
-        camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
+        camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * mp_cam.split_blend;
+        camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * mp_cam.split_blend;
 
         communal_fire_fuel = clampf(communal_fire_fuel - roll_range_f(0.003f, 0.006f, frame ^ 0xA24BAED1u), 0.0f, MAX_STAT_CAP);
         update_fire_animation(&fire_anim, communal_fire_fuel, phase, frame, dt);
