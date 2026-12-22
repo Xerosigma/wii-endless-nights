@@ -49,6 +49,7 @@ void audio_shutdown(AudioEngineState *state);
 void audio_set_playing(AudioEngineState *state, bool playing);
 void audio_tick(AudioEngineState *state, uint32_t frames);
 void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx);
+void audio_trigger_remote_slice_sfx(int chan, uint32_t seed);
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text);
 int16_t audio_sample_karplus_strong(uint32_t sample_index, float freq_hz, uint32_t seed);
 size_t audio_render_sfx_pcm(AudioSfxId sfx, int16_t *dst, size_t max_samples);
