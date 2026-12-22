@@ -162,10 +162,13 @@ typedef struct {
     float fire_fuel;
     int wood;
     int meat;
+    int scrap;
     int bag_bonus;
     int selected; // 0 = wood, 1 = meat, 2 = axe, 3 = bag
     bool torch_lit;
     float torch_fuel;
+    bool has_spear;
+    bool has_compass;
 } Survival;
 
 typedef struct {
@@ -199,7 +202,7 @@ typedef struct {
     float x;
     float y;
     float z;
-    int type;
+    int type; // 0 = wood, 1 = meat, 2 = metal scrap
     bool active;
 } DroppedItem;
 
@@ -214,6 +217,7 @@ typedef struct {
     unsigned char rabbit_hp;
     unsigned char wolf_hp;
     unsigned char fish_mask;
+    unsigned char scrap_mask;
     bool rabbit_dead;
     bool wolf_dead;
     bool used;
@@ -241,7 +245,7 @@ static ChunkOverride *find_chunk_override(int cx, int cy, bool create) {
         },
         (unsigned char)roll_die(3, chunk_hash(cx, cy, 504u)),
         (unsigned char)roll_die(6, chunk_hash(cx, cy, 505u)),
-        0u,
+        0u, 0u,
         false, false, true
     };
     return entry;
@@ -1090,6 +1094,14 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 };
                 draw_wolf(&roaming_wolf, false, telemetry);
             }
+
+            if ((chunk_hash(cx, cy, 411u) % 5u) == 0u && !(ov && (ov->scrap_mask & 1u))) {
+                const float sx = origin_x + 44.0f + hash_unit(cx, cy, 412u) * (CHUNK_SIZE - 88.0f);
+                const float sy = origin_y + 44.0f + hash_unit(cx, cy, 413u) * (CHUNK_SIZE - 88.0f);
+                if (point_clear_of_pools(sx, sy)) {
+                    draw_box_counted(sx, sy, base_z + 0.14f, 0.52f, 0.22f, 0.36f, 0x8F9AA8FF, telemetry, 12);
+                }
+            }
         }
     }
 }
@@ -1100,18 +1112,56 @@ static void draw_bar(float x, float y, float width, float value, unsigned int co
                      6, color, true);
 }
 
+static void draw_skyrim_compass(float yaw_rad, bool has_compass) {
+    if (!has_compass) return;
+    const float bar_x = 188.0f;
+    const float bar_y = 44.0f;
+    const float bar_w = 264.0f;
+    const float bar_h = 16.0f;
+    const float center_x = bar_x + bar_w * 0.5f;
+    const float px_per_rad = bar_w / PI_F;
+
+    GRRLIB_Rectangle(bar_x, bar_y, bar_w, bar_h, 0x0C1018C0, true);
+    GRRLIB_Rectangle(center_x - 1.0f, bar_y - 2.0f, 2.0f, bar_h + 4.0f, 0xFFD34EFF, true);
+
+    static const struct {
+        float angle;
+        const char *label;
+    } cardinals[4] = {
+        { 0.0f, "N" },
+        { PI_F * 0.5f, "E" },
+        { PI_F, "S" },
+        { -PI_F * 0.5f, "W" }
+    };
+
+    for (int t = -6; t <= 6; ++t) {
+        const float tick_angle = (float)t * (PI_F / 6.0f);
+        const float tx = center_x + tick_angle * px_per_rad;
+        if (tx < bar_x + 4.0f || tx > bar_x + bar_w - 4.0f) continue;
+        GRRLIB_Rectangle(tx - 0.5f, bar_y + bar_h - 5.0f, 1.0f, 5.0f, 0x8C96A6FF, true);
+    }
+
+    for (int c = 0; c < 4; ++c) {
+        const float rel = wrap_angle_rad(cardinals[c].angle - yaw_rad);
+        const float cx = center_x + rel * px_per_rad;
+        if (cx < bar_x + 6.0f || cx > bar_x + bar_w - 6.0f) continue;
+        GRRLIB_Rectangle(cx - 1.0f, bar_y + 2.0f, 2.0f, bar_h - 2.0f, 0xFFFFFFFF, true);
+        draw_text(cardinals[c].label, cx - 2.5f, bar_y + 2.0f, 1, 0xFFD34EFF);
+    }
+}
+
 static void draw_hotbar(const Survival *survival, float center_x, float y) {
     static const unsigned int slot_colors[INV_SLOT_COUNT] = {
         0x75401FFF, // 0: wood (brown)
         0xE88A9AFF, // 1: meat (pink)
-        0xC0C6CEFF, // 2: axe (silver)
-        0x7B46C8FF  // 3: bag (purple)
+        0xC0C6CEFF, // 2: axe/spear (silver)
+        0x7B46C8FF  // 3: bag/compass (purple)
     };
     const int counts[INV_SLOT_COUNT] = {
         survival->wood,
         survival->meat,
-        1,
-        survival->bag_bonus + (survival->torch_lit ? 1 : 0)
+        survival->has_spear ? 2 : 1,
+        survival->bag_bonus + (survival->torch_lit ? 1 : 0) + (survival->has_compass ? 1 : 0)
     };
 
     const float slot_w = 42.0f;
@@ -1130,8 +1180,8 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
         char label[8];
         if (i == 0) snprintf(label, sizeof(label), "W%d", counts[i]);
         else if (i == 1) snprintf(label, sizeof(label), "M%d", counts[i]);
-        else if (i == 2) snprintf(label, sizeof(label), "AXE");
-        else snprintf(label, sizeof(label), survival->torch_lit ? "TRC" : "BAG");
+        else if (i == 2) snprintf(label, sizeof(label), survival->has_spear ? "SPR" : "AXE");
+        else snprintf(label, sizeof(label), survival->has_compass ? "CMP" : (survival->torch_lit ? "TRC" : "BAG"));
         draw_text(label, sx + 4.0f, y + 9.0f, 1, 0xFFFFFFFF);
         if (i == 0 || i == 1) {
             char count_str[8];
@@ -1236,14 +1286,37 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
                      float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
-    const int dmg = (survival->selected == 2) ? 2 : 1;
+    const float reach = survival->has_spear ? 76.0f : 50.0f;
+    const int dmg = survival->has_spear ? 3 : ((survival->selected == 2) ? 2 : 1);
     char msg[64];
     snprintf(msg, sizeof(msg), "%s swings.", player_name(player_idx));
     push_event_log(player_color, msg);
 
+    if (fabsf(pz - terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y)) <= 2.2f
+        && distance_between(px, py, FIRE_X + 34.0f, FIRE_Y) < 52.0f) {
+        if (!survival->has_spear && survival->wood >= 3) {
+            survival->wood -= 3;
+            survival->has_spear = true;
+            audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
+            char craft_msg[64];
+            snprintf(craft_msg, sizeof(craft_msg), "%s crafts spear!", player_name(player_idx));
+            push_event_log(0xC0C6CEFF, craft_msg);
+            return;
+        }
+        if (!survival->has_compass && survival->scrap >= 2) {
+            survival->scrap -= 2;
+            survival->has_compass = true;
+            audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
+            char craft_msg[64];
+            snprintf(craft_msg, sizeof(craft_msg), "%s crafts compass!", player_name(player_idx));
+            push_event_log(0xFFD34EFF, craft_msg);
+            return;
+        }
+    }
+
     for (int i = 0; i < tree_count; ++i) {
         if (trees[i].active && fabsf(pz - trees[i].z) <= 2.2f
-            && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
+            && distance_between(px, py, trees[i].x, trees[i].y) < reach) {
             if (trees[i].hp <= 0) trees[i].hp = roll_die(6, frame ^ (uint32_t)(i * 911u) ^ 0x11A1u);
             trees[i].hp -= dmg;
             audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
@@ -1391,6 +1464,20 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
                         audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
                         return;
                     }
+                }
+            }
+            if ((chunk_hash(cx, cy, 411u) % 5u) == 0u && !(ov && (ov->scrap_mask & 1u))) {
+                const float sx = origin_x + 44.0f + hash_unit(cx, cy, 412u) * (CHUNK_SIZE - 88.0f);
+                const float sy = origin_y + 44.0f + hash_unit(cx, cy, 413u) * (CHUNK_SIZE - 88.0f);
+                if (point_clear_of_pools(sx, sy) && distance_between(px, py, sx, sy) < reach) {
+                    ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
+                    write_ov->scrap_mask |= 1u;
+                    survival->scrap += 1;
+                    audio_trigger_sfx(audio, AUDIO_SFX_DOOR);
+                    char sc_msg[64];
+                    snprintf(sc_msg, sizeof(sc_msg), "%s finds metal scrap.", player_name(player_idx));
+                    push_event_log(0x8F9AA8FF, sc_msg);
+                    return;
                 }
             }
         }
@@ -1644,7 +1731,7 @@ int main(int argc, char **argv) {
     int day_count = 1;
     float communal_fire_fuel = 20.0f;
     FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
-    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f};
+    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false};
     Entity trees[3] = {
         {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,roll_die(6, 11u)},
         {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,roll_die(6, 22u)},
@@ -1661,9 +1748,9 @@ int main(int argc, char **argv) {
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, false, 0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
+        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
+        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
@@ -1871,10 +1958,13 @@ int main(int argc, char **argv) {
             if (detect_melee_swing(&players[i], frame, &audio)) {
                 Survival slot_view = players[i].survival;
                 slot_view.fire_fuel = communal_fire_fuel;
-                interact(players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
+                interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
                          &wolf, &big_wolf, &slot_view, &audio, frame);
                 players[i].survival.wood = slot_view.wood;
                 players[i].survival.meat = slot_view.meat;
+                players[i].survival.scrap = slot_view.scrap;
+                players[i].survival.has_spear = slot_view.has_spear;
+                players[i].survival.has_compass = slot_view.has_compass;
                 players[i].survival.torch_lit = slot_view.torch_lit;
                 players[i].survival.torch_fuel = slot_view.torch_fuel;
                 communal_fire_fuel = slot_view.fire_fuel;
@@ -1893,7 +1983,8 @@ int main(int argc, char **argv) {
                     };
                     if (capsule_aabb_overlap(&pickup_capsule, &item_box)) {
                         if (dropped_items[d].type == 0) ++players[i].survival.wood;
-                        else ++players[i].survival.meat;
+                        else if (dropped_items[d].type == 1) ++players[i].survival.meat;
+                        else ++players[i].survival.scrap;
                         dropped_items[d].active = false;
                         picked_up = true;
                         audio_trigger_sfx(&audio, AUDIO_SFX_DOOR);
@@ -1903,10 +1994,13 @@ int main(int argc, char **argv) {
                 if (!picked_up) {
                     Survival slot_view = players[i].survival;
                     slot_view.fire_fuel = communal_fire_fuel;
-                    interact(players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
+                    interact(i, players[i].color, players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
                              &wolf, &big_wolf, &slot_view, &audio, frame);
                     players[i].survival.wood = slot_view.wood;
                     players[i].survival.meat = slot_view.meat;
+                    players[i].survival.scrap = slot_view.scrap;
+                    players[i].survival.has_spear = slot_view.has_spear;
+                    players[i].survival.has_compass = slot_view.has_compass;
                     players[i].survival.torch_lit = slot_view.torch_lit;
                     players[i].survival.torch_fuel = slot_view.torch_fuel;
                     communal_fire_fuel = slot_view.fire_fuel;
@@ -2158,6 +2252,8 @@ int main(int argc, char **argv) {
             draw_wolf(&wolf, false, &telemetry);
             draw_wolf(&big_wolf, true, &telemetry);
             draw_fire(FIRE_X, FIRE_Y, terrain_surface_z_at(FIRE_X, FIRE_Y), communal_fire_fuel, &fire_anim, &telemetry);
+            draw_box_counted(FIRE_X + 34.0f, FIRE_Y, terrain_surface_z_at(FIRE_X + 34.0f, FIRE_Y) + 0.35f,
+                             0.78f, 0.45f, 0.42f, 0x8F6338FF, &telemetry, 12);
             for (int i = 0; i < 8; ++i) {
                 if (!dropped_items[i].active) continue;
                 draw_box_counted(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
@@ -2215,7 +2311,7 @@ int main(int argc, char **argv) {
         }
         draw_event_log(12.0f, hud_y + 4.0f);
 
-        // Top-center day/night counter + phase pips
+        // Top-center day/night counter + phase pips + Skyrim compass
         static const char *phase_names[4] = {"DAWN","DAY","DUSK","NIGHT"};
         char day_hdr[24];
         snprintf(day_hdr, sizeof(day_hdr), "%s %d", phase_names[phase], day_count);
@@ -2223,6 +2319,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; ++i) {
             GRRLIB_Rectangle(270 + i * 26, 36, 20, 5, i == phase ? 0xFFD34EFF : 0x50545CFF, true);
         }
+        draw_skyrim_compass(camera_yaw_rad, players[0].survival.has_compass);
 
         // Top-right performance / debug metrics
         draw_debug_hud(frame, smoothed_frame_ms, fps, players, &mp_cam, &telemetry, communal_fire_fuel);
