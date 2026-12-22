@@ -15,7 +15,7 @@
 #define SCREEN_W 640.0f
 #define SCREEN_H 480.0f
 #define GROUND_TOP 220.0f
-#define CHUNK_SIZE 224.0f
+#define CHUNK_SIZE 512.0f
 #define CHUNK_RADIUS 2
 
 #define CAMERA_YAW_STEP_RAD (45.0f * 0.0174532925f)
@@ -700,6 +700,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
     const int center_x = (int)floorf(player_x / CHUNK_SIZE);
     const int center_y = (int)floorf(player_y / CHUNK_SIZE);
     static const unsigned int cliff_browns[3] = {0x6E472BFF, 0x5A3821FF, 0x472C19FF};
+    const float chunk_world_scale = CHUNK_SIZE / 28.0f;
 
     for (int cy = center_y - CHUNK_RADIUS; cy <= center_y + CHUNK_RADIUS; ++cy) {
         for (int cx = center_x - CHUNK_RADIUS; cx <= center_x + CHUNK_RADIUS; ++cx) {
@@ -711,7 +712,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
 
             const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
-                     base_z - 0.35f, 8.02f, 0.5f, 8.02f,
+                     base_z - 0.35f, chunk_world_scale + 0.02f, 0.5f, chunk_world_scale + 0.02f,
                      modulate_color_with_fog(ground_color, fog_color, fog_t));
 
             const float x0 = world_x(origin_x);
