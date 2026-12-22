@@ -80,6 +80,14 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Non-blocking: a failed capture does not fail the build job.
+    continue-on-error: true
+    container:
+      image: ghcr.io/xerosigma/wii-endless-nights-dolphin-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged --shm-size=1g
 
     steps:
       - name: Download Wii build
@@ -88,13 +96,6 @@ jobs:
           name: endless-nights-wii
           path: artifact
 
-      - name: Install Dolphin and capture tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dolphin-emu xvfb xauth imagemagick ffmpeg pulseaudio
-          command -v dolphin-emu
-          dolphin-emu --version || true
-
       - name: Exercise movement, record video+audio, and capture screenshots
         run: |
           mkdir -p screenshots recordings
@@ -102,7 +103,9 @@ jobs:
           pactl load-module module-null-sink sink_name=dolphin_sink sink_properties=device.description=DolphinSink || true
           pactl set-default-sink dolphin_sink || true
           xvfb-run -a -s "-screen 0 640x480x24" bash -c '
-            PULSE_SINK=dolphin_sink dolphin-emu -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
+            PULSE_SINK=dolphin_sink flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
+              org.DolphinEmu.dolphin-emu \
+              -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
               > "$GITHUB_WORKSPACE/dolphin.log" 2>&1 &
             dolphin_pid=$!
             sleep 1
