@@ -69,31 +69,52 @@ jobs:
           name: endless-nights-wii
           path: artifact
 
-      - name: Install Dolphin and screenshot tools
+      - name: Install Dolphin and capture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak xvfb xauth imagemagick
+          sudo apt-get install -y flatpak xvfb xauth imagemagick ffmpeg pulseaudio
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
 
-      - name: Exercise movement and capture every second
+      - name: Exercise movement, record video+audio, and capture screenshots
         run: |
-          mkdir -p screenshots
+          mkdir -p screenshots recordings
+          pulseaudio --start --exit-idle-time=-1 || true
+          pactl load-module module-null-sink sink_name=dolphin_sink sink_properties=device.description=DolphinSink || true
+          pactl set-default-sink dolphin_sink || true
           xvfb-run -a -s "-screen 0 640x480x24" bash -c '
-            flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
+            PULSE_SINK=dolphin_sink flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro" \
               org.DolphinEmu.dolphin-emu \
               -b -e "$GITHUB_WORKSPACE/artifact/endless-nights-smoke.dol" \
               > dolphin.log 2>&1 &
             dolphin_pid=$!
+            sleep 1
+            ffmpeg -y -f x11grab -video_size 640x480 -framerate 30 -i "${DISPLAY:-:99}" \
+              -f pulse -ac 2 -i dolphin_sink.monitor \
+              -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k \
+              -t 15 recordings/dolphin-smoke.mp4 > ffmpeg.log 2>&1 &
+            ffmpeg_pid=$!
             for second in $(seq -w 1 15); do
               sleep 1
               import -window root "screenshots/frame-$second.png"
             done
+            wait "$ffmpeg_pid" 2>/dev/null || true
             kill "$dolphin_pid" 2>/dev/null || true
             wait "$dolphin_pid" 2>/dev/null || true
           '
           test "$(find screenshots -name 'frame-*.png' | wc -l)" -eq 15
+          test -s recordings/dolphin-smoke.mp4
           cat dolphin.log
+          cat ffmpeg.log
+
+      - name: Upload recording
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dolphin-recording
+          path: recordings/dolphin-smoke.mp4
+          if-no-files-found: warn
+          retention-days: 1
 
       - name: Upload screenshots
         if: always()
@@ -110,6 +131,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dolphin-smoke-log
-          path: dolphin.log
+          path:
+            dolphin.log
+            ffmpeg.log
           if-no-files-found: warn
           retention-days: 1
