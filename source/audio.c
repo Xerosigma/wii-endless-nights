@@ -49,7 +49,8 @@ static const AudioSfxSpec k_sfx_specs[AUDIO_SFX_COUNT] = {
     {"bird3",   0.68f, 1008u},
     {"door",    1.36f, 1009u},
     {"knock",   0.60f, 1010u},
-    {"slash",   0.42f, 1011u}
+    {"slash",   0.42f, 1011u},
+    {"craft",   0.54f, 1012u}
 };
 
 static AudioEngineState *s_active_state = NULL;
@@ -60,7 +61,10 @@ static int16_t s_music_ring[2][AUDIO_MUSIC_CHUNK_SAMPLES] __attribute__((aligned
 static int s_music_bank = 0;
 static uint32_t s_music_sample_cursor = 0;
 static int16_t *s_sfx_pcm[AUDIO_SFX_COUNT] = {NULL};
+static int16_t *s_sfx_rev_pcm[AUDIO_SFX_COUNT] = {NULL};
 static size_t s_sfx_samples[AUDIO_SFX_COUNT] = {0};
+static int16_t *s_ambient_pcm = NULL;
+static size_t s_ambient_samples = 0;
 static int16_t *s_voice_pcm = NULL;
 static size_t s_voice_samples = 0;
 static uint8_t s_remote_slice_encoded[256] __attribute__((aligned(32)));
@@ -160,8 +164,18 @@ void audio_init(AudioEngineState *state) {
         s_sfx_pcm[i] = (int16_t *)calloc(AUDIO_MAX_SFX_SAMPLES, sizeof(int16_t));
         if (s_sfx_pcm[i]) {
             s_sfx_samples[i] = audio_render_sfx_pcm((AudioSfxId)i, s_sfx_pcm[i], AUDIO_MAX_SFX_SAMPLES);
+            if (s_sfx_samples[i] > 1u && (i == AUDIO_SFX_SLASH || i == AUDIO_SFX_KNOCK || i == AUDIO_SFX_CRAFT)) {
+                s_sfx_rev_pcm[i] = (int16_t *)malloc(s_sfx_samples[i] * sizeof(int16_t));
+                if (s_sfx_rev_pcm[i]) {
+                    for (size_t k = 0; k < s_sfx_samples[i]; ++k) {
+                        s_sfx_rev_pcm[i][k] = s_sfx_pcm[i][s_sfx_samples[i] - 1u - k];
+                    }
+                }
+            }
         }
     }
+    s_ambient_samples = AUDIO_SAMPLE_RATE * 2u;
+    s_ambient_pcm = (int16_t *)calloc(s_ambient_samples, sizeof(int16_t));
 
     s_voice_pcm = (int16_t *)calloc(AUDIO_MAX_VOICE_SAMPLES, sizeof(int16_t));
     if (s_sfx_pcm[AUDIO_SFX_SLASH] && s_sfx_samples[AUDIO_SFX_SLASH] > 0u) {
@@ -204,8 +218,13 @@ void audio_shutdown(AudioEngineState *state) {
     for (int i = 0; i < AUDIO_SFX_COUNT; ++i) {
         free(s_sfx_pcm[i]);
         s_sfx_pcm[i] = NULL;
+        free(s_sfx_rev_pcm[i]);
+        s_sfx_rev_pcm[i] = NULL;
         s_sfx_samples[i] = 0u;
     }
+    free(s_ambient_pcm);
+    s_ambient_pcm = NULL;
+    s_ambient_samples = 0u;
     free(s_voice_pcm);
     s_voice_pcm = NULL;
     s_voice_samples = 0u;
@@ -248,20 +267,79 @@ void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
 #endif
 }
 
-void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
+void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t seed, bool allow_reverse) {
     if (!state || sfx < 0 || sfx >= AUDIO_SFX_COUNT) return;
     state->active_sfx_mask |= (1u << (uint32_t)sfx);
     state->sfx_trigger_count[sfx] += 1u;
 
 #if ENDLESS_NIGHTS_USE_ASND
     if (state->hardware_ready && s_sfx_pcm[sfx] && s_sfx_samples[sfx] > 0u) {
+        uint32_t rng = seed ? seed : (0x9E3779B9u ^ state->frame);
+        const float jitter = (float)(lcg_next(&rng) & 0xFFFFu) / 65535.0f;
+        const float vol_scale = 0.20f + 0.80f * jitter; /* up to 80% differential */
+        const int vol = (int)(220.0f * vol_scale);
+        const bool use_rev = allow_reverse
+            && (sfx == AUDIO_SFX_SLASH || sfx == AUDIO_SFX_KNOCK || sfx == AUDIO_SFX_CRAFT)
+            && s_sfx_rev_pcm[sfx]
+            && ((lcg_next(&rng) % 5u) == 0u);
+        const int16_t *buf = use_rev ? s_sfx_rev_pcm[sfx] : s_sfx_pcm[sfx];
         const int voice = AUDIO_SFX_VOICE_BASE + (s_next_sfx_voice % AUDIO_SFX_VOICE_SLOTS);
         s_next_sfx_voice = (s_next_sfx_voice + 1) % AUDIO_SFX_VOICE_SLOTS;
         ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
-                      (void *)s_sfx_pcm[sfx], (s32)(s_sfx_samples[sfx] * sizeof(int16_t)),
-                      220, 220, NULL);
+                      (void *)buf, (s32)(s_sfx_samples[sfx] * sizeof(int16_t)),
+                      vol, vol, NULL);
     }
+#else
+    (void)seed;
+    (void)allow_reverse;
 #endif
+}
+
+void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire_fuel, float player_fire_dist) {
+    if (!state) return;
+#if ENDLESS_NIGHTS_USE_ASND
+    if (!state->hardware_ready || !s_ambient_pcm || s_ambient_samples == 0u) return;
+    const float prox = clamp_f(1.0f - (player_fire_dist / 220.0f), 0.0f, 1.0f);
+    const float fire_gain = (fire_fuel > 0.0f) ? (0.14f * prox) : 0.0f;
+    const float wx_gain = (weather == WEATHER_CLEAR) ? 0.0f : (weather == WEATHER_SNOW ? 0.07f : 0.16f);
+    if (fire_gain <= 0.005f && wx_gain <= 0.005f) return;
+
+    uint32_t rng = 0x517CC1B7u ^ (uint32_t)weather;
+    float lp = 0.0f;
+    for (size_t i = 0; i < s_ambient_samples; ++i) {
+        const float t = (float)i / (float)AUDIO_SAMPLE_RATE;
+        const float n = lcg_unit(&rng);
+        lp = lp * 0.88f + n * 0.12f;
+        const float pop = (fabsf(n) > 0.94f) ? (n * 0.45f) : 0.0f;
+        const float fire_s = (lp * 0.55f + pop) * fire_gain;
+
+        float wx_s = 0.0f;
+        if (weather == WEATHER_RAIN) {
+            const float tick = (fabsf(n) > 0.82f) ? (n - lp) * 0.45f : 0.0f;
+            wx_s = (lp * 0.25f + tick) * wx_gain;
+        } else if (weather == WEATHER_HEAVY_WIND) {
+            const float gust = 0.5f + 0.5f * sinf(2.0f * (float)M_PI * 0.35f * t);
+            wx_s = lp * (0.5f + 0.5f * gust) * wx_gain;
+        } else if (weather == WEATHER_SNOW) {
+            wx_s = lp * 0.25f * wx_gain;
+        }
+        s_ambient_pcm[i] = (int16_t)(clamp_f(fire_s + wx_s, -1.0f, 1.0f) * 32767.0f);
+    }
+    const int voice = AUDIO_SFX_VOICE_BASE + AUDIO_SFX_VOICE_SLOTS - 1;
+    if (ASND_StatusVoice(voice) == SND_UNUSED) {
+        ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)AUDIO_SAMPLE_RATE, 0,
+                      (void *)s_ambient_pcm, (s32)(s_ambient_samples * sizeof(int16_t)),
+                      120, 120, NULL);
+    }
+#else
+    (void)weather;
+    (void)fire_fuel;
+    (void)player_fire_dist;
+#endif
+}
+
+void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
+    audio_trigger_sfx_varied(state, sfx, state ? (state->frame * 2654435761u + (uint32_t)sfx) : 1u, false);
 }
 
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text) {
@@ -356,6 +434,13 @@ size_t audio_render_sfx_pcm(AudioSfxId sfx, int16_t *dst, size_t max_samples) {
                 sample = (noise - prev) * 0.7f;
                 prev = noise;
                 break;
+            case AUDIO_SFX_CRAFT: {
+                const float hit_t = fmodf(t, 0.17f);
+                const int ding_idx = (int)(t / 0.17f);
+                const float freq = (ding_idx == 0) ? 1860.0f : ((ding_idx == 1) ? 2140.0f : 2420.0f);
+                sample = (t < 0.51f) ? sinf(2.0f * (float)M_PI * freq * hit_t) * expf(-28.0f * hit_t) * 0.55f : 0.0f;
+                break;
+            }
         }
 
         const float out = clamp_f(sample * env, -1.0f, 1.0f);
