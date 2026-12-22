@@ -22,16 +22,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # TEST: cache disabled. Original step kept below.
-      # - name: Restore cached GRRLIB
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: |
-      #       /opt/devkitpro/portlibs/wii/include/grrlib.h
-      #       /opt/devkitpro/portlibs/wii/include/grrlib
-      #       /opt/devkitpro/portlibs/wii/lib/libgrrlib.a
-      #       /opt/devkitpro/portlibs/wii/lib/libpngu.a
-      #     key: grrlib-${{ runner.os }}-devkitppc-v3
+      - name: Restore cached GRRLIB
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/devkitpro/portlibs/wii/include/grrlib.h
+            /opt/devkitpro/portlibs/wii/include/grrlib
+            /opt/devkitpro/portlibs/wii/lib/libgrrlib.a
+            /opt/devkitpro/portlibs/wii/lib/libpngu.a
+          key: grrlib-${{ runner.os }}-devkitppc-v3
 
       - name: Install GRRLIB
         run: |
@@ -42,12 +41,11 @@ jobs:
             make -C /tmp/GRRLIB/GRRLIB clean all install
           fi
 
-      # TEST: cache disabled. Original step kept below.
-      # - name: Restore cached Wii build objects
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: build
-      #     key: wii-objects-${{ runner.os }}-${{ hashFiles('source/**', 'Makefile') }}
+      - name: Restore cached Wii build objects
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: wii-objects-${{ runner.os }}-${{ hashFiles('source/**', 'Makefile') }}
 
       - name: Build synthetic-input smoke binary
         run: |
