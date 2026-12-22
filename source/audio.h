@@ -59,6 +59,7 @@ void audio_tick(AudioEngineState *state, uint32_t frames);
 void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx);
 void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t seed, bool allow_reverse);
 void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire_fuel, float player_fire_dist);
+void audio_update_music(AudioEngineState *state, bool night);
 void audio_trigger_remote_slice_sfx(int chan, uint32_t seed);
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text);
 int16_t audio_sample_karplus_strong(uint32_t sample_index, float freq_hz, uint32_t seed);

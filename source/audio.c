@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // SMOKE_TEST is always defined by the Makefile (as 0 or 1), so test its value.
 #if defined(HW_RVL) && !(SMOKE_TEST)
@@ -23,6 +24,61 @@
 #define AUDIO_MUSIC_CHUNK_SAMPLES 4096u
 #define AUDIO_MAX_SFX_SAMPLES (AUDIO_SAMPLE_RATE * 3u)
 #define AUDIO_MAX_VOICE_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
+
+/* Death-whistle tracks: raw 44.1 kHz mono s16le, embedded with .incbin. */
+#define DEATH_TRACKS_ENABLED 1
+#define DEATH_PCM_RATE 44100
+#define DEATH_PRIMARY_VOICE AUDIO_MUSIC_VOICE
+#define DEATH_SHADOW_VOICE 5
+#define DEATH_DAY_VOLUME 200
+#define DEATH_NIGHT_VOL_MIN 40
+#define DEATH_NIGHT_VOL_MAX 255
+#define DEATH_NIGHT_RAMP_STEP 3
+
+#if ENDLESS_NIGHTS_USE_ASND && DEATH_TRACKS_ENABLED
+__asm__(
+    ".section .rodata\n"
+    ".balign 32\n"
+    ".global endless_death_primary_pcm\n"
+    "endless_death_primary_pcm:\n"
+    ".incbin \"source/music/death_whistle_primary.pcm\"\n"
+    ".global endless_death_primary_pcm_end\n"
+    "endless_death_primary_pcm_end:\n"
+    ".balign 32\n"
+    ".global endless_death_shadow_pcm\n"
+    "endless_death_shadow_pcm:\n"
+    ".incbin \"source/music/death_whistle_shadow.pcm\"\n"
+    ".global endless_death_shadow_pcm_end\n"
+    "endless_death_shadow_pcm_end:\n"
+    ".previous\n");
+extern const uint8_t endless_death_primary_pcm[];
+extern const uint8_t endless_death_primary_pcm_end[];
+extern const uint8_t endless_death_shadow_pcm[];
+extern const uint8_t endless_death_shadow_pcm_end[];
+
+typedef struct {
+    int vol_cur;
+    int vol_tgt;
+    int hold_frames;
+} DeathVoiceMix;
+
+static DeathVoiceMix s_death_mix[2];
+static bool s_death_started = false;
+static bool s_death_night = false;
+static uint32_t s_death_rng = 0x9E3779B9u;
+
+static uint32_t death_rand(void) {
+    s_death_rng ^= s_death_rng << 13;
+    s_death_rng ^= s_death_rng >> 17;
+    s_death_rng ^= s_death_rng << 5;
+    return s_death_rng;
+}
+
+static void death_play(int voice, const uint8_t *start, const uint8_t *end, int volume) {
+    ASND_SetVoice(voice, VOICE_MONO_16BIT, (s32)DEATH_PCM_RATE, 0,
+                  (void *)start, (s32)(end - start), volume, volume, NULL);
+}
+#endif
 
 typedef struct {
     float freq_hz;
@@ -193,6 +249,11 @@ void audio_init(AudioEngineState *state) {
             s_remote_slice_encoded[i] = (uint8_t)((hi << 4) | lo);
         }
     }
+#if DEATH_TRACKS_ENABLED
+    s_death_rng ^= (uint32_t)time(NULL) | 1u;
+    s_death_started = false;
+    s_death_night = false;
+#else
     s_music_sample_cursor = 0u;
     s_music_bank = 0;
     fill_music_chunk(s_music_ring[0], state->phrase_samples, state->pause_samples);
@@ -203,6 +264,7 @@ void audio_init(AudioEngineState *state) {
                   160, 160, music_voice_callback);
     ASND_AddVoice(AUDIO_MUSIC_VOICE, (void *)s_music_ring[1],
                   (s32)(AUDIO_MUSIC_CHUNK_SAMPLES * sizeof(int16_t)));
+#endif
     state->hardware_ready = true;
 #endif
 }
@@ -211,6 +273,9 @@ void audio_shutdown(AudioEngineState *state) {
 #if ENDLESS_NIGHTS_USE_ASND
     if (state && state->hardware_ready) {
         ASND_StopVoice(AUDIO_MUSIC_VOICE);
+#if DEATH_TRACKS_ENABLED
+        ASND_StopVoice(DEATH_SHADOW_VOICE);
+#endif
         for (int i = 0; i < AUDIO_SFX_VOICE_SLOTS; ++i) {
             ASND_StopVoice(AUDIO_SFX_VOICE_BASE + i);
         }
@@ -232,6 +297,69 @@ void audio_shutdown(AudioEngineState *state) {
 #endif
     if (state) state->hardware_ready = false;
     if (s_active_state == state) s_active_state = NULL;
+}
+
+void audio_update_music(AudioEngineState *state, bool night) {
+#if ENDLESS_NIGHTS_USE_ASND && DEATH_TRACKS_ENABLED
+    if (!state || !state->hardware_ready) return;
+
+    if (!s_death_started) {
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_DAY_VOLUME, DEATH_DAY_VOLUME, 0 };
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, DEATH_DAY_VOLUME);
+        s_death_started = true;
+    }
+
+    if (night && !s_death_night) {
+        /* Dusk into night: restart both tracks together so they line up. */
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_NIGHT_VOL_MAX, DEATH_NIGHT_VOL_MAX, 0 };
+        s_death_mix[1] = (DeathVoiceMix){ 0, DEATH_NIGHT_VOL_MIN, 0 };
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, DEATH_NIGHT_VOL_MAX);
+        death_play(DEATH_SHADOW_VOICE, endless_death_shadow_pcm,
+                   endless_death_shadow_pcm_end, 0);
+    } else if (!night && s_death_night) {
+        ASND_StopVoice(DEATH_SHADOW_VOICE);
+        ASND_ChangeVolumeVoice(DEATH_PRIMARY_VOICE, DEATH_DAY_VOLUME, DEATH_DAY_VOLUME);
+        s_death_mix[0] = (DeathVoiceMix){ DEATH_DAY_VOLUME, DEATH_DAY_VOLUME, 0 };
+    }
+    s_death_night = night;
+
+    /* Loop: restart a track when its voice has finished. */
+    if (ASND_StatusVoice(DEATH_PRIMARY_VOICE) == SND_UNUSED) {
+        death_play(DEATH_PRIMARY_VOICE, endless_death_primary_pcm,
+                   endless_death_primary_pcm_end, night ? s_death_mix[0].vol_cur : DEATH_DAY_VOLUME);
+    }
+    if (night && ASND_StatusVoice(DEATH_SHADOW_VOICE) == SND_UNUSED) {
+        death_play(DEATH_SHADOW_VOICE, endless_death_shadow_pcm,
+                   endless_death_shadow_pcm_end, s_death_mix[1].vol_cur);
+    }
+
+    if (!night) return;
+
+    /* Night: each track gets its own random volume wander, so they drift apart. */
+    for (int v = 0; v < 2; ++v) {
+        DeathVoiceMix *m = &s_death_mix[v];
+        const int voice = (v == 0) ? DEATH_PRIMARY_VOICE : DEATH_SHADOW_VOICE;
+        if (m->hold_frames <= 0) {
+            const uint32_t span = (uint32_t)(DEATH_NIGHT_VOL_MAX - DEATH_NIGHT_VOL_MIN + 1);
+            m->vol_tgt = DEATH_NIGHT_VOL_MIN + (int)(death_rand() % span);
+            m->hold_frames = 60 + (int)(death_rand() % 240u);
+        }
+        --m->hold_frames;
+        if (m->vol_cur < m->vol_tgt) {
+            m->vol_cur += DEATH_NIGHT_RAMP_STEP;
+            if (m->vol_cur > m->vol_tgt) m->vol_cur = m->vol_tgt;
+        } else if (m->vol_cur > m->vol_tgt) {
+            m->vol_cur -= DEATH_NIGHT_RAMP_STEP;
+            if (m->vol_cur < m->vol_tgt) m->vol_cur = m->vol_tgt;
+        }
+        ASND_ChangeVolumeVoice(voice, m->vol_cur, m->vol_cur);
+    }
+#else
+    (void)state;
+    (void)night;
+#endif
 }
 
 void audio_set_playing(AudioEngineState *state, bool playing) {

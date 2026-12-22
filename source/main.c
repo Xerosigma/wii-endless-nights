@@ -2710,6 +2710,7 @@ int main(int argc, char **argv) {
         audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
         audio_set_ambient(&audio, weather, communal_fire_fuel,
                           distance_between(players[0].x, players[0].y, FIRE_X, FIRE_Y));
+        audio_update_music(&audio, phase == 3);
 
         const float dt = 1.0f / 60.0f;
         bool any_torch_lit = false;
