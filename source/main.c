@@ -37,6 +37,7 @@
 #define MAX_STAT_CAP 90.0f
 #define INV_SLOT_COUNT 4
 #define CAMERA_SPLIT_DIST_PX 260.0f
+#define IR_MOVE_DEADZONE_PX 24.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
 #define EVENT_LOG_MAX 5
@@ -2029,6 +2030,15 @@ int main(int argc, char **argv) {
                 camera_game_x + (players[i].x - camera_game_x) * secondary_view_blend;
             const float input_camera_y =
                 camera_game_y + (players[i].y - camera_game_y) * secondary_view_blend;
+            float input_view_center_x = SCREEN_W * 0.5f;
+            if (mp_cam.split_active && mp_cam.secondary_idx >= 0) {
+                const float divider = clampf(mp_cam.divider_x, 160.0f, 480.0f);
+                if (i == mp_cam.left_owner) {
+                    input_view_center_x = divider * 0.5f;
+                } else if (i == mp_cam.right_owner) {
+                    input_view_center_x = divider + (SCREEN_W - divider) * 0.5f;
+                }
+            }
             update_motion_plus_targeting(&players[i], 1.0f / 60.0f);
             unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
             unsigned int p_held = WPAD_ButtonsHeld(players[i].chan);
@@ -2042,15 +2052,21 @@ int main(int argc, char **argv) {
                 players[i].pointer_x = clampf(smooth_x, 0.0f, SCREEN_W);
                 players[i].pointer_y = clampf(smooth_y, 0.0f, SCREEN_H);
                 if (p_down & WPAD_BUTTON_A) {
-                    const float dx = (p_ir.x - SCREEN_W * 0.5f) + (players[i].motion_plus_active ? players[i].gyro_yaw_offset_px : 0.0f);
+                    const float dx = (p_ir.x - input_view_center_x) + (players[i].motion_plus_active ? players[i].gyro_yaw_offset_px : 0.0f);
                     const float dy = (p_ir.y - 300.0f) + (players[i].motion_plus_active ? players[i].gyro_pitch_offset_px : 0.0f);
-                    const float yaw = camera_yaw_rad;
-                    players[i].target_x = input_camera_x + dx * cosf(yaw) + dy * sinf(yaw);
-                    players[i].target_y = input_camera_y - dx * sinf(yaw) + dy * cosf(yaw);
+                    const float pointer_distance = sqrtf(dx * dx + dy * dy);
+                    if (pointer_distance <= IR_MOVE_DEADZONE_PX) {
+                        players[i].target_x = players[i].x;
+                        players[i].target_y = players[i].y;
+                    } else {
+                        const float yaw = camera_yaw_rad;
+                        players[i].target_x = input_camera_x + dx * cosf(yaw) + dy * sinf(yaw);
+                        players[i].target_y = input_camera_y - dx * sinf(yaw) + dy * cosf(yaw);
+                    }
                 }
             }
             if (players[i].survival.aiming_throw && players[i].pointer_valid) {
-                const float aim_dx = (players[i].pointer_x - SCREEN_W * 0.5f);
+                const float aim_dx = (players[i].pointer_x - input_view_center_x);
                 const float aim_dy = (players[i].pointer_y - 300.0f);
                 const float yaw = camera_yaw_rad;
                 const float world_aim_x = input_camera_x + aim_dx * cosf(yaw) + aim_dy * sinf(yaw);
@@ -2400,11 +2416,17 @@ int main(int argc, char **argv) {
 
         for (int vp = 0; vp < view_passes; ++vp) {
             int owner_idx = mp_cam.primary_idx;
+            int viewport_x = 0;
+            int viewport_y = 0;
+            int viewport_w = 640;
+            int viewport_h = 480;
             if (telemetry.split_2x2_enabled) {
                 const int vx = (vp % 2) * 320;
                 const int vy = (vp / 2) * 240;
-                GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
-                GX_SetScissor(vx, vy, 320, 240);
+                viewport_x = vx;
+                viewport_y = vy;
+                viewport_w = 320;
+                viewport_h = 240;
                 owner_idx = vp;
                 camera_game_x = players[owner_idx].x;
                 camera_game_y = players[owner_idx].y;
@@ -2412,12 +2434,12 @@ int main(int argc, char **argv) {
             } else if (use_lr_split) {
                 const int div_x = (int)clampf(mp_cam.divider_x, 160.0f, 480.0f);
                 if (vp == 0) {
-                    GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
-                    GX_SetScissor(0, 0, div_x, 480);
+                    viewport_x = 0;
+                    viewport_w = div_x;
                     owner_idx = (mp_cam.left_owner >= 0) ? mp_cam.left_owner : mp_cam.primary_idx;
                 } else {
-                    GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
-                    GX_SetScissor(div_x, 0, 640 - div_x, 480);
+                    viewport_x = div_x;
+                    viewport_w = 640 - div_x;
                     owner_idx = (mp_cam.right_owner >= 0) ? mp_cam.right_owner : mp_cam.secondary_idx;
                 }
                 if (players[owner_idx].survival.health <= 0.0f) {
@@ -2426,15 +2448,17 @@ int main(int argc, char **argv) {
                 camera_game_x = players[owner_idx].x;
                 camera_game_y = players[owner_idx].y;
                 camera_yaw_rad = saved_yaw;
-            } else {
-                GX_SetViewport(0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f);
-                GX_SetScissor(0, 0, 640, 480);
             }
 
             GRRLIB_Camera3dSettings(cosf(camera_yaw_rad) * 17.0f, 11.5f,
                                     sinf(camera_yaw_rad) * 17.0f,
                                     0, 1, 0, 0, 0.5f, 0);
             GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
+            /* GRRLIB_3dMode resets GX viewport state, so apply each player's
+               viewport and scissor afterwards to center that player in its frame. */
+            GX_SetViewport((float)viewport_x, (float)viewport_y,
+                           (float)viewport_w, (float)viewport_h, 0.0f, 1.0f);
+            GX_SetScissor(viewport_x, viewport_y, viewport_w, viewport_h);
             apply_time_of_day_gx_fog(phase, sky);
             static const unsigned int ambient[4] = {
                 0x70483AFF, 0x555B55FF, 0x593848FF, 0x15192AFF
