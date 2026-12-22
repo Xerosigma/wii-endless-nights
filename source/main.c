@@ -51,6 +51,7 @@ typedef struct {
     int flee_timer;
     int stuck_frames;
     int target_player;
+    int hp;
 } Entity;
 
 typedef struct {
@@ -60,6 +61,9 @@ typedef struct {
     int wood;
     int meat;
     int selected;
+    int might;
+    int agility;
+    int vitality;
 } Survival;
 
 typedef struct {
@@ -183,6 +187,13 @@ static void draw_text(const char *text, float x, float y, float scale, unsigned 
             }
         }
     }
+}
+
+static int roll_die(int sides, uint32_t seed) {
+    seed ^= seed >> 13;
+    seed *= 0x85ebca6bu;
+    seed ^= seed >> 16;
+    return (int)(seed % (uint32_t)sides) + 1;
 }
 
 static float distance_between(float ax, float ay, float bx, float by) {
@@ -846,18 +857,18 @@ int main(int argc, char **argv) {
     bool pointer_valid = false;
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
-    Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0};
+    Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9};
     Entity trees[3] = {
-        {105,330,true,105,330,0,0,0,0,0,0},
-        {515,315,true,515,315,0,0,0,0,0,0},
-        {185,420,true,185,420,0,0,0,0,0,0}
+        {105,330,true,105,330,0,0,0,0,0,0,0},
+        {515,315,true,515,315,0,0,0,0,0,0,0},
+        {185,420,true,185,420,0,0,0,0,0,0,0}
     };
     Entity rabbits[2] = {
-        {455,410,true,455,410,0,0,0,0,0,0},
-        {245,350,true,245,350,0,0,0,0,0,0}
+        {455,410,true,455,410,0,0,0,0,0,0,roll_die(3, 101u)},
+        {245,350,true,245,350,0,0,0,0,0,0,roll_die(3, 202u)}
     };
-    Entity wolf = {585,400,true,585,400,0,0,0,0,0,0};
-    Entity big_wolf = {45,260,false,45,260,0,0,0,0,0,0};
+    Entity wolf = {585,400,true,585,400,0,0,0,0,0,0,roll_die(6, 303u)};
+    Entity big_wolf = {45,260,false,45,260,0,0,0,0,0,0,roll_die(6, 404u)};
     DroppedItem dropped_items[8] = {{0}};
     float rabbit_direction = 1.0f;
     float player_facing_x = 1.0f;
@@ -866,9 +877,9 @@ int main(int argc, char **argv) {
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, 320.0f, 390.0f, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0, 9, 9, 9}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
 
@@ -901,6 +912,7 @@ int main(int argc, char **argv) {
                 big_wolf.x = clampf(players[farthest].x + cosf(angle) * 48.0f, 15.0f, SCREEN_W - 15.0f);
                 big_wolf.y = clampf(players[farthest].y + sinf(angle) * 48.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
                 big_wolf.target_player = farthest;
+                big_wolf.hp = roll_die(6, frame ^ 0x9E3779B9u);
                 big_wolf.active = true;
             }
         }
