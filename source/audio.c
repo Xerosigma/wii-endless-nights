@@ -7,6 +7,7 @@
 #if defined(HW_RVL) && !defined(SMOKE_TEST)
 #define ENDLESS_NIGHTS_USE_ASND 1
 #include <asndlib.h>
+#include <wiiuse/wpad.h>
 #else
 #define ENDLESS_NIGHTS_USE_ASND 0
 #endif
@@ -62,6 +63,8 @@ static int16_t *s_sfx_pcm[AUDIO_SFX_COUNT] = {NULL};
 static size_t s_sfx_samples[AUDIO_SFX_COUNT] = {0};
 static int16_t *s_voice_pcm = NULL;
 static size_t s_voice_samples = 0;
+static uint8_t s_remote_slice_encoded[256] __attribute__((aligned(32)));
+static size_t s_remote_slice_len = 0;
 #endif
 
 static uint32_t lcg_next(uint32_t *state) {
@@ -161,6 +164,20 @@ void audio_init(AudioEngineState *state) {
     }
 
     s_voice_pcm = (int16_t *)calloc(AUDIO_MAX_VOICE_SAMPLES, sizeof(int16_t));
+    if (s_sfx_pcm[AUDIO_SFX_SLASH] && s_sfx_samples[AUDIO_SFX_SLASH] > 0u) {
+        size_t copy_samples = s_sfx_samples[AUDIO_SFX_SLASH];
+        if (copy_samples > sizeof(s_remote_slice_encoded) * 2u) {
+            copy_samples = sizeof(s_remote_slice_encoded) * 2u;
+        }
+        s_remote_slice_len = (copy_samples + 1u) / 2u;
+        for (size_t i = 0; i < s_remote_slice_len; ++i) {
+            const uint8_t lo = (uint8_t)(((s_sfx_pcm[AUDIO_SFX_SLASH][i * 2u] >> 12) + 8) & 0x0F);
+            const uint8_t hi = (i * 2u + 1u < copy_samples)
+                ? (uint8_t)(((s_sfx_pcm[AUDIO_SFX_SLASH][i * 2u + 1u] >> 12) + 8) & 0x0F)
+                : 0u;
+            s_remote_slice_encoded[i] = (uint8_t)((hi << 4) | lo);
+        }
+    }
     s_music_sample_cursor = 0u;
     s_music_bank = 0;
     fill_music_chunk(s_music_ring[0], state->phrase_samples, state->pause_samples);
@@ -218,6 +235,17 @@ void audio_tick(AudioEngineState *state, uint32_t frames) {
     } else {
         state->phrase_index = 2u; /* 4-bar rest window */
     }
+}
+
+void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
+    (void)seed;
+#if ENDLESS_NIGHTS_USE_ASND
+    if (!s_active_state || !s_active_state->hardware_ready || s_remote_slice_len == 0u) return;
+    WPAD_SetSpeaker(chan, WPAD_SPEAKER_ENABLE);
+    WPAD_SendStreamData(chan, s_remote_slice_encoded, (u8)s_remote_slice_len);
+#else
+    (void)chan;
+#endif
 }
 
 void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
