@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wiiuse/wpad.h>
@@ -13,6 +14,11 @@
 #define SCREEN_W 640.0f
 #define SCREEN_H 480.0f
 #define GROUND_TOP 220.0f
+#define CHUNK_SIZE 224.0f
+#define CHUNK_RADIUS 2
+
+static float camera_game_x = 320.0f;
+static float camera_game_y = 350.0f;
 
 typedef struct {
     float x;
@@ -109,12 +115,12 @@ static void move_away(float *x, float *y, float danger_x, float danger_y, float 
     }
 }
 
-static float world_x(float screen_x) {
-    return (screen_x - 320.0f) / 28.0f;
+static float world_x(float game_x) {
+    return (game_x - camera_game_x) / 28.0f;
 }
 
-static float world_z(float screen_y) {
-    return (screen_y - 350.0f) / 28.0f;
+static float world_z(float game_y) {
+    return (game_y - camera_game_y) / 28.0f;
 }
 
 static void draw_box(float screen_x, float screen_y, float elevation,
@@ -150,10 +156,10 @@ static void draw_tree(const Entity *tree) {
         GRRLIB_DrawCylinder(0.26f, 0.3f, 10, true, 0x75401FFF);
         return;
     }
-    GRRLIB_ObjectView(wx, 0.75f, wz, 0, 0, 0, 1, 1, 1);
-    GRRLIB_DrawCylinder(0.22f, 1.5f, 10, true, 0x75401FFF);
-    GRRLIB_ObjectView(wx, 1.8f, wz, 0, 0, 0, 1.0f, 0.85f, 1.0f);
-    GRRLIB_DrawSphere(0.8f, 10, 10, true, 0x318C49FF);
+    GRRLIB_ObjectView(wx, 1.5f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_DrawCylinder(0.30f, 3.0f, 10, true, 0x75401FFF);
+    GRRLIB_ObjectView(wx, 3.6f, wz, 0, 0, 0, 1.25f, 1.05f, 1.25f);
+    GRRLIB_DrawSphere(1.15f, 8, 8, true, 0x318C49FF);
 }
 
 static void draw_rabbit(const Entity *rabbit) {
@@ -182,6 +188,62 @@ static void draw_fire(float x, float y, float fuel) {
         GRRLIB_DrawCone(0.42f, 1.15f, 12, true, 0xFF5A16FF);
         GRRLIB_ObjectView(world_x(x), 0.70f, world_z(y), 0, 0, 0, 1, 1, 1);
         GRRLIB_DrawCone(0.22f, 0.78f, 10, true, 0xFFD34EFF);
+    }
+}
+
+static uint32_t chunk_hash(int chunk_x, int chunk_y, uint32_t salt) {
+    uint32_t value = (uint32_t)chunk_x * 0x8da6b343u;
+    value ^= (uint32_t)chunk_y * 0xd8163841u;
+    value ^= salt * 0xcb1ab31fu;
+    value ^= value >> 13;
+    value *= 0x85ebca6bu;
+    return value ^ (value >> 16);
+}
+
+static float hash_unit(int chunk_x, int chunk_y, uint32_t salt) {
+    return (float)(chunk_hash(chunk_x, chunk_y, salt) & 0xffffu) / 65535.0f;
+}
+
+static void draw_procedural_chunks(float player_x, float player_y,
+                                   unsigned int frame, unsigned int ground_color) {
+    const int center_x = (int)floorf(player_x / CHUNK_SIZE);
+    const int center_y = (int)floorf(player_y / CHUNK_SIZE);
+
+    for (int cy = center_y - CHUNK_RADIUS; cy <= center_y + CHUNK_RADIUS; ++cy) {
+        for (int cx = center_x - CHUNK_RADIUS; cx <= center_x + CHUNK_RADIUS; ++cx) {
+            const float origin_x = (float)cx * CHUNK_SIZE;
+            const float origin_y = (float)cy * CHUNK_SIZE;
+            draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
+                     -0.35f, 8.02f, 0.5f, 8.02f, ground_color);
+
+            for (uint32_t slot = 0; slot < 3; ++slot) {
+                Entity tree = {
+                    origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
+                    origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
+                    true
+                };
+                draw_tree(&tree);
+            }
+
+            if ((chunk_hash(cx, cy, 20u) & 1u) == 0u) {
+                Entity rabbit = {
+                    origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
+                        + sinf((float)frame * 0.025f + (float)cx) * 12.0f,
+                    origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f),
+                    true
+                };
+                draw_rabbit(&rabbit);
+            }
+
+            if ((chunk_hash(cx, cy, 30u) % 7u) == 0u) {
+                Entity roaming_wolf = {
+                    origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f),
+                    origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f),
+                    true
+                };
+                draw_wolf(&roaming_wolf, false);
+            }
+        }
     }
 }
 
@@ -277,29 +339,11 @@ int main(int argc, char **argv) {
 
 #if SMOKE_TEST
         pointer_valid = true;
-        if (frame % 120 == 0) {
-            const bool right = ((frame / 120) % 2) == 0;
-            pointer_x = right ? 500.0f : 140.0f;
-            pointer_y = right ? 400.0f : 350.0f;
-            target_x = pointer_x;
-            target_y = pointer_y;
-        }
-        if (frame == 30) {
-            player_x = trees[0].x; player_y = trees[0].y;
-            interact(player_x, player_y, trees, 3, rabbits, 2, &wolf, &big_wolf, &survival);
-        }
-        if (frame == 60) {
-            player_x = 320.0f; player_y = 330.0f;
-            interact(player_x, player_y, trees, 3, rabbits, 2, &wolf, &big_wolf, &survival);
-        }
-        if (frame == 90) {
-            player_x = rabbits[0].x; player_y = rabbits[0].y;
-            interact(player_x, player_y, trees, 3, rabbits, 2, &wolf, &big_wolf, &survival);
-            survival.selected = 1;
-        }
-        if (frame == 110 && survival.meat > 0) {
-            --survival.meat;
-            survival.stamina = clampf(survival.stamina + 35.0f, 0.0f, 100.0f);
+        pointer_x = 530.0f;
+        pointer_y = 300.0f;
+        if (frame == 0) {
+            target_x = player_x + 10000.0f;
+            target_y = player_y;
         }
 #else
         ir_t ir;
@@ -309,8 +353,8 @@ int main(int argc, char **argv) {
             pointer_x = ir.x;
             pointer_y = ir.y;
             if (buttons_down & WPAD_BUTTON_A) {
-                target_x = clampf(pointer_x, 15.0f, SCREEN_W - 15.0f);
-                target_y = clampf(pointer_y, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+                target_x = camera_game_x + (pointer_x - SCREEN_W * 0.5f);
+                target_y = camera_game_y + (pointer_y - 300.0f);
             }
         }
         if (buttons_down & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
@@ -333,6 +377,8 @@ int main(int argc, char **argv) {
                                         survival.stamina > 0.0f ? 2.5f : 1.0f);
         if (moving) survival.stamina = clampf(survival.stamina - 0.025f, 0.0f, 100.0f);
         else survival.stamina = clampf(survival.stamina + 0.012f, 0.0f, 100.0f);
+        camera_game_x = player_x;
+        camera_game_y = player_y;
 
         survival.fire_fuel = clampf(survival.fire_fuel - 0.004f, 0.0f, 100.0f);
         if (survival.fire_fuel > 0.0f &&
@@ -364,8 +410,7 @@ int main(int argc, char **argv) {
         GRRLIB_SetLightDiff(1, (guVector){0.0f, 2.0f, world_z(305.0f)},
                             8.0f, survival.fire_fuel / 100.0f, 0xFF7A24FF);
 
-        GRRLIB_ObjectView(0, -0.35f, 0, 0, 0, 0, 23.0f, 0.5f, 11.0f);
-        GRRLIB_DrawCube(1.0f, true, grounds[phase]);
+        draw_procedural_chunks(player_x, player_y, frame, grounds[phase]);
 
         draw_target(target_x, target_y);
         for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
