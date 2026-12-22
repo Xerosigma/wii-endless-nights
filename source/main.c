@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ogc/lwp_watchdog.h>
-#include <ogc/timesupp.h>
 #include <time.h>
 #include <wiiuse/wpad.h>
 #include "audio.h"
@@ -42,6 +41,7 @@
 
 #define EVENT_LOG_MAX 5
 #define EVENT_LOG_TTL_FRAMES 240
+#define DAY_CYCLE_RATE_MULTIPLIER 1.0f
 
 typedef struct {
     char text[64];
@@ -1670,6 +1670,10 @@ int main(int argc, char **argv) {
 
     uint64_t last_ticks = gettime();
     float smoothed_frame_ms = 16.67f;
+    double cycle_clock_sec = (double)(time(NULL) > 0 ? (time(NULL) % 270) : 0);
+    bool was_dead[MAX_PLAYERS] = {false};
+    bool was_exhausted[MAX_PLAYERS] = {false};
+    unsigned int last_rest_log_frame[MAX_PLAYERS] = {0};
 
     while (SYS_MainLoop() && !g_power_exit_requested) {
         const uint64_t now_ticks = gettime();
@@ -1727,20 +1731,17 @@ int main(int argc, char **argv) {
         int phase = (int)((frame / phase_frames) % 4u);
 #if !SMOKE_TEST
         {
-            static const int phase_durations_sec[4] = { 30, 135, 15, 90 };
-            const int cycle_sec = 30 + 135 + 15 + 90;
-            time_t now_sec = time(NULL);
-            if (now_sec <= 0) {
-                now_sec = (time_t)ticks_to_secs(SYS_Time());
-            }
-            if (now_sec > 0) {
-                int pos = (int)(now_sec % (time_t)cycle_sec);
-                if (pos < 0) pos += cycle_sec;
-                if (pos < phase_durations_sec[0]) phase = 0;
-                else if (pos < phase_durations_sec[0] + phase_durations_sec[1]) phase = 1;
-                else if (pos < phase_durations_sec[0] + phase_durations_sec[1] + phase_durations_sec[2]) phase = 2;
-                else phase = 3;
-            }
+            static const double phase_durations_sec[4] = { 30.0, 135.0, 15.0, 90.0 };
+            const double cycle_sec = 30.0 + 135.0 + 15.0 + 90.0;
+            const double real_dt_sec = (double)ticks_to_millisecs(now_ticks - last_ticks) / 1000.0;
+            const double clamped_dt = real_dt_sec > 0.0 && real_dt_sec < 5.0 ? real_dt_sec : (1.0 / 60.0);
+            cycle_clock_sec += clamped_dt * (double)DAY_CYCLE_RATE_MULTIPLIER;
+            while (cycle_clock_sec >= cycle_sec) cycle_clock_sec -= cycle_sec;
+            while (cycle_clock_sec < 0.0) cycle_clock_sec += cycle_sec;
+            if (cycle_clock_sec < phase_durations_sec[0]) phase = 0;
+            else if (cycle_clock_sec < phase_durations_sec[0] + phase_durations_sec[1]) phase = 1;
+            else if (cycle_clock_sec < phase_durations_sec[0] + phase_durations_sec[1] + phase_durations_sec[2]) phase = 2;
+            else phase = 3;
         }
 #endif
         if (phase != 3) {
@@ -1761,6 +1762,9 @@ int main(int argc, char **argv) {
                 big_wolf.target_player = farthest;
                 big_wolf.hp = roll_die(6, frame ^ 0x9E3779B9u);
                 big_wolf.active = true;
+                char bw_msg[64];
+                snprintf(bw_msg, sizeof(bw_msg), "Big Wolf stalks %s!", player_name(farthest));
+                push_event_log(0xFF4B4BFF, bw_msg);
             }
         }
         if (phase != last_phase) {
@@ -1912,6 +1916,9 @@ int main(int argc, char **argv) {
                 --players[i].survival.meat;
                 players[i].survival.stamina = clampf(players[i].survival.stamina + roll_range_f(18.0f, 36.0f, frame ^ 0x27D4EB2Du), 0.0f, MAX_STAT_CAP);
                 audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
+                char eat_msg[64];
+                snprintf(eat_msg, sizeof(eat_msg), "%s eats meat.", player_name(i));
+                push_event_log(0xE88A9AFF, eat_msg);
             }
             if (p_down & WPAD_BUTTON_DOWN) {
                 const bool can_drop = (players[i].survival.selected == 0 && players[i].survival.wood > 0)
@@ -2006,9 +2013,33 @@ int main(int argc, char **argv) {
             if (inside_fire) {
                 const float warmth = roll_range_f(0.015f, 0.036f, frame ^ (uint32_t)(i * 613u));
                 players[i].survival.health = clampf(players[i].survival.health + warmth, 0.0f, MAX_STAT_CAP);
+                if (!p_moving && (frame - last_rest_log_frame[i]) >= 480u) {
+                    last_rest_log_frame[i] = frame;
+                    char rest_msg[64];
+                    snprintf(rest_msg, sizeof(rest_msg), "%s rests by fire.", player_name(i));
+                    push_event_log(0xFF9A3CFF, rest_msg);
+                }
             } else if (stationary_torch) {
                 const float torch_warmth = roll_range_f(0.009f, 0.020f, frame ^ (uint32_t)(i * 619u));
                 players[i].survival.health = clampf(players[i].survival.health + torch_warmth, 0.0f, MAX_STAT_CAP);
+            }
+
+            if (players[i].survival.stamina <= 0.0f && !was_exhausted[i]) {
+                was_exhausted[i] = true;
+                char ex_msg[64];
+                snprintf(ex_msg, sizeof(ex_msg), "%s is exhausted.", player_name(i));
+                push_event_log(0xE6CC38FF, ex_msg);
+            } else if (players[i].survival.stamina > 5.0f) {
+                was_exhausted[i] = false;
+            }
+
+            if (players[i].survival.health <= 0.0f && !was_dead[i]) {
+                was_dead[i] = true;
+                char dead_msg[64];
+                snprintf(dead_msg, sizeof(dead_msg), "%s perished.", player_name(i));
+                push_event_log(0xE43B44FF, dead_msg);
+            } else if (players[i].survival.health > 0.0f) {
+                was_dead[i] = false;
             }
         }
 
