@@ -345,7 +345,9 @@ static const unsigned char *glyph_rows(char c) {
 
 static void draw_text(const char *text, float x, float y, float scale, unsigned int color) {
     for (size_t i = 0; text[i] != '\0'; ++i) {
-        const unsigned char *rows = glyph_rows(text[i]);
+        char c = text[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        const unsigned char *rows = glyph_rows(c);
         for (int row = 0; row < 7; ++row) {
             for (int col = 0; col < 5; ++col) {
                 if (rows[row] & (1u << (4 - col))) {
@@ -1206,11 +1208,6 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
         else if (i == 2) snprintf(label, sizeof(label), survival->has_spear ? "SPR" : "AXE");
         else snprintf(label, sizeof(label), survival->has_compass ? "CMP" : (survival->torch_lit ? "TRC" : "BAG"));
         draw_text(label, sx + 4.0f, y + 9.0f, 1, 0xFFFFFFFF);
-        if (i == 0 || i == 1) {
-            char count_str[8];
-            snprintf(count_str, sizeof(count_str), "%d", counts[i]);
-            draw_text(count_str, sx + slot_w - 11.0f, y + 9.0f, 1, 0xFFD34EFF);
-        }
     }
 }
 
@@ -2059,7 +2056,7 @@ int main(int argc, char **argv) {
                     const float ty = clampf(players[i].y + players[i].facing_y * 130.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
                     spawn_dropped_item(dropped_items, tx, ty, 2, frame ^ (uint32_t)(i * 997u));
                     players[i].survival.has_spear = false;
-                    audio_trigger_sfx_varied(audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
+                    audio_trigger_sfx_varied(&audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
                     audio_trigger_remote_slice_sfx(players[i].chan, frame);
                     players[i].survival.aiming_throw = false;
                     players[i].survival.throw_charge_frames = 0;
