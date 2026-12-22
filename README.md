@@ -47,11 +47,10 @@ Camera: shared while players are close; distant players receive temporary pictur
 
 - IR pointer + A: move to location.
 - B trigger: interact, attack, harvest, or pick up.
-- D-pad Left/Right: cycle inventory.
+- 1/2: cycle inventory.
 - D-pad Down: drop selected item.
 - D-pad Up: use/eat selected item.
-- Plus: pause.
-- Minus: inventory display.
+- Plus/Minus: rotate camera right/left in 45-degree steps.
 - Home: system/quit menu.
 - MotionPlus gestures: optional; never required.
 

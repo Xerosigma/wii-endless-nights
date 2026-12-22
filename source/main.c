@@ -19,6 +19,7 @@
 
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
+static int camera_yaw_step = 1;
 
 typedef struct {
     float x;
@@ -345,6 +346,7 @@ int main(int argc, char **argv) {
             target_x = player_x + 10000.0f;
             target_y = player_y;
         }
+        camera_yaw_step = (int)((frame / 105u) % 8u);
 #else
         ir_t ir;
         WPAD_IR(WPAD_CHAN_0, &ir);
@@ -353,11 +355,20 @@ int main(int argc, char **argv) {
             pointer_x = ir.x;
             pointer_y = ir.y;
             if (buttons_down & WPAD_BUTTON_A) {
-                target_x = camera_game_x + (pointer_x - SCREEN_W * 0.5f);
-                target_y = camera_game_y + (pointer_y - 300.0f);
+                const float pointer_dx = pointer_x - SCREEN_W * 0.5f;
+                const float pointer_dy = pointer_y - 300.0f;
+                const float yaw = (float)camera_yaw_step * 45.0f * 0.0174532925f;
+                target_x = camera_game_x + pointer_dx * cosf(yaw) + pointer_dy * sinf(yaw);
+                target_y = camera_game_y - pointer_dx * sinf(yaw) + pointer_dy * cosf(yaw);
             }
         }
-        if (buttons_down & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+        if (buttons_down & WPAD_BUTTON_PLUS) {
+            camera_yaw_step = (camera_yaw_step + 1) & 7;
+        }
+        if (buttons_down & WPAD_BUTTON_MINUS) {
+            camera_yaw_step = (camera_yaw_step + 7) & 7;
+        }
+        if (buttons_down & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) {
             survival.selected = 1 - survival.selected;
         }
         if (buttons_down & WPAD_BUTTON_B) {
@@ -399,7 +410,10 @@ int main(int argc, char **argv) {
         GRRLIB_SetBackgroundColour((sky >> 24) & 255, (sky >> 16) & 255,
                                    (sky >> 8) & 255, 255);
 
-        GRRLIB_Camera3dSettings(10.5f, 11.5f, 13.5f, 0, 1, 0, 0, 0.5f, 0);
+        const float camera_angle = (float)camera_yaw_step * 45.0f * 0.0174532925f;
+        GRRLIB_Camera3dSettings(cosf(camera_angle) * 17.0f, 11.5f,
+                                sinf(camera_angle) * 17.0f,
+                                0, 1, 0, 0, 0.5f, 0);
         GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
         static const unsigned int ambient[4] = {
             0x70483AFF, 0x555B55FF, 0x593848FF, 0x15192AFF
