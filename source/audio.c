@@ -27,6 +27,8 @@
 
 /* Death-whistle tracks: raw 44.1 kHz mono s16le, embedded with .incbin. */
 #define DEATH_TRACKS_ENABLED 1
+/* Set to 1 to restore sound effects, voice cues, ambience, and Wiimote speaker. */
+#define AUDIO_SFX_ENABLED 0
 #define DEATH_PCM_RATE 44100
 #define DEATH_PRIMARY_VOICE AUDIO_MUSIC_VOICE
 #define DEATH_SHADOW_VOICE 5
@@ -387,6 +389,10 @@ void audio_tick(AudioEngineState *state, uint32_t frames) {
 
 void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
     (void)seed;
+#if !AUDIO_SFX_ENABLED
+    (void)chan;
+    return;
+#endif
 #if ENDLESS_NIGHTS_USE_ASND
     // Wii Remote speaker output is disabled: this toolchain's wiiuse headers do
     // not declare WPAD_SetSpeaker. Main audio plays through the TV via ASND.
@@ -397,6 +403,10 @@ void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
 }
 
 void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t seed, bool allow_reverse) {
+#if !AUDIO_SFX_ENABLED
+    (void)state; (void)sfx; (void)seed; (void)allow_reverse;
+    return;
+#endif
     if (!state || sfx < 0 || sfx >= AUDIO_SFX_COUNT) return;
     state->active_sfx_mask |= (1u << (uint32_t)sfx);
     state->sfx_trigger_count[sfx] += 1u;
@@ -426,6 +436,10 @@ void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t 
 
 void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire_fuel, float player_fire_dist) {
     if (!state) return;
+#if !AUDIO_SFX_ENABLED
+    (void)weather; (void)fire_fuel; (void)player_fire_dist;
+    return;
+#endif
 #if ENDLESS_NIGHTS_USE_ASND
     if (!state->hardware_ready || !s_ambient_pcm || s_ambient_samples == 0u) return;
     const float prox = clamp_f(1.0f - (player_fire_dist / 220.0f), 0.0f, 1.0f);
@@ -472,6 +486,10 @@ void audio_trigger_sfx(AudioEngineState *state, AudioSfxId sfx) {
 }
 
 void audio_trigger_voice_cue(AudioEngineState *state, const char *cue_text) {
+#if !AUDIO_SFX_ENABLED
+    (void)state; (void)cue_text;
+    return;
+#endif
     if (!state || !cue_text || cue_text[0] == '\0') return;
     state->voice_utterance_count += 1u;
 
