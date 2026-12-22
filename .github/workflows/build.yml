@@ -69,6 +69,14 @@ jobs:
           name: endless-nights-wii
           path: artifact
 
+      - name: Restore cached Dolphin Flatpak
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/flatpak
+          key: dolphin-flatpak-${{ runner.os }}-stable-v1
+          restore-keys: |
+            dolphin-flatpak-${{ runner.os }}-
+
       - name: Install Dolphin and capture tools
         run: |
           sudo apt-get update
