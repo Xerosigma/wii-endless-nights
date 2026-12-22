@@ -29,6 +29,9 @@
 #define DEATH_TRACKS_ENABLED 1
 /* Set to 1 to restore sound effects, voice cues, ambience, and Wiimote speaker. */
 #define AUDIO_SFX_ENABLED 0
+/* Ambient fire and weather bed. Rebuilt at most every 2 s, or when its level changes. */
+#define AUDIO_AMBIENT_ENABLED 1
+#define AUDIO_AMBIENT_REBUILD_SAMPLES (AUDIO_SAMPLE_RATE * 2u)
 #define DEATH_PCM_RATE 44100
 #define DEATH_PRIMARY_VOICE AUDIO_MUSIC_VOICE
 #define DEATH_SHADOW_VOICE 5
@@ -436,7 +439,7 @@ void audio_trigger_sfx_varied(AudioEngineState *state, AudioSfxId sfx, uint32_t 
 
 void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire_fuel, float player_fire_dist) {
     if (!state) return;
-#if !AUDIO_SFX_ENABLED
+#if !AUDIO_AMBIENT_ENABLED
     (void)weather; (void)fire_fuel; (void)player_fire_dist;
     return;
 #endif
@@ -446,6 +449,18 @@ void audio_set_ambient(AudioEngineState *state, WeatherState weather, float fire
     const float fire_gain = (fire_fuel > 0.0f) ? (0.14f * prox) : 0.0f;
     const float wx_gain = (weather == WEATHER_CLEAR) ? 0.0f : (weather == WEATHER_SNOW ? 0.07f : 0.16f);
     if (fire_gain <= 0.005f && wx_gain <= 0.005f) return;
+
+    /* Rebuild the 2-second bed only when its level changes or it is stale. */
+    static uint32_t s_ambient_built_at = 0u;
+    static float s_ambient_fire_built = -1.0f;
+    static float s_ambient_wx_built = -1.0f;
+    const bool level_changed = fabsf(fire_gain - s_ambient_fire_built) > 0.02f
+                            || fabsf(wx_gain - s_ambient_wx_built) > 0.02f;
+    const bool stale = (state->frame - s_ambient_built_at) >= AUDIO_AMBIENT_REBUILD_SAMPLES;
+    if (!level_changed && !stale) return;
+    s_ambient_built_at = state->frame;
+    s_ambient_fire_built = fire_gain;
+    s_ambient_wx_built = wx_gain;
 
     uint32_t rng = 0x517CC1B7u ^ (uint32_t)weather;
     float lp = 0.0f;
