@@ -260,9 +260,9 @@ void audio_tick(AudioEngineState *state, uint32_t frames) {
 void audio_trigger_remote_slice_sfx(int chan, uint32_t seed) {
     (void)seed;
 #if ENDLESS_NIGHTS_USE_ASND
-    if (!s_active_state || !s_active_state->hardware_ready || s_remote_slice_len == 0u) return;
-    WPAD_SetSpeaker(chan, WPAD_SPEAKER_ENABLE);
-    WPAD_SendStreamData(chan, s_remote_slice_encoded, (u8)s_remote_slice_len);
+    // Wii Remote speaker output is disabled: this toolchain's wiiuse headers do
+    // not declare WPAD_SetSpeaker. Main audio plays through the TV via ASND.
+    (void)chan;
 #else
     (void)chan;
 #endif
