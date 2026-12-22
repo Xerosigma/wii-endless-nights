@@ -81,15 +81,15 @@ static void draw_event_log(float x, float y) {
     }
     if (visible == 0) return;
 
-    const float box_w = 248.0f;
-    const float line_h = 12.0f;
-    const float box_h = (float)visible * line_h + 6.0f;
+    const float box_w = 124.0f;
+    const float line_h = 6.0f;
+    const float box_h = (float)visible * line_h + 4.0f;
     GRRLIB_Rectangle(x, y, box_w, box_h, 0x0E141CA8, true);
 
-    float row_y = y + 4.0f;
+    float row_y = y + 2.0f;
     for (int i = 0; i < EVENT_LOG_MAX; ++i) {
         if (!g_event_log[i].active) continue;
-        draw_text(g_event_log[i].text, x + 6.0f, row_y, 1, g_event_log[i].color);
+        draw_text(g_event_log[i].text, x + 3.0f, row_y, 0.5f, g_event_log[i].color);
         row_y += line_h;
     }
 }
@@ -1182,6 +1182,68 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
         else snprintf(label, sizeof(label), survival->has_compass ? "CMP" : (survival->torch_lit ? "TRC" : "BAG"));
         draw_text(label, sx + 4.0f, y + 9.0f, 1, 0xFFFFFFFF);
     }
+}
+
+static void draw_compact_bar(float x, float y, float width, float value,
+                             unsigned int color) {
+    GRRLIB_Rectangle(x, y, width, 5.0f, 0x15181FD8, true);
+    GRRLIB_Rectangle(x + 1.0f, y + 1.0f,
+                     (width - 2.0f) * clampf(value, 0.0f, MAX_STAT_CAP) / MAX_STAT_CAP,
+                     3.0f, color, true);
+}
+
+static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
+                                  float x, float y, float width,
+                                  float communal_fire_fuel) {
+    static const unsigned int slot_colors[INV_SLOT_COUNT] = {
+        0x75401FFF, 0xE88A9AFF, 0xC0C6CEFF, 0x7B46C8FF
+    };
+    const Survival *survival = &player->survival;
+    const int counts[INV_SLOT_COUNT] = {
+        survival->wood,
+        survival->meat,
+        survival->has_spear ? survival->spear_durability : 1,
+        survival->bag_bonus + (survival->torch_lit ? 1 : 0) + (survival->has_compass ? 1 : 0)
+    };
+    const unsigned int border = player->active ? player->color : 0x666A72FF;
+    const float height = 58.0f;
+
+    GRRLIB_Rectangle(x, y, width, height, 0x0E141CC8, true);
+    GRRLIB_Rectangle(x, y, width, 1.0f, border, true);
+    GRRLIB_Rectangle(x, y + height - 1.0f, width, 1.0f, border, true);
+    GRRLIB_Rectangle(x, y, 1.0f, height, border, true);
+    GRRLIB_Rectangle(x + width - 1.0f, y, 1.0f, height, border, true);
+
+    char player_label[4];
+    snprintf(player_label, sizeof(player_label), "P%d", player_index + 1);
+    draw_text(player_label, x + 5.0f, y + 7.0f, 1.0f, border);
+
+    const float slot_w = 27.0f;
+    const float slot_h = 14.0f;
+    const float gap = 2.0f;
+    const float start_x = x + 31.0f;
+    for (int i = 0; i < INV_SLOT_COUNT; ++i) {
+        const float sx = start_x + (float)i * (slot_w + gap);
+        if (survival->selected == i) {
+            GRRLIB_Rectangle(sx - 1.0f, y + 4.0f, slot_w + 2.0f, slot_h + 2.0f,
+                             0xFFD34EFF, true);
+        }
+        GRRLIB_Rectangle(sx, y + 5.0f, slot_w, slot_h, slot_colors[i], true);
+        char label[8];
+        if (i == 0) snprintf(label, sizeof(label), "W%d", counts[i]);
+        else if (i == 1) snprintf(label, sizeof(label), "M%d", counts[i]);
+        else if (i == 2) snprintf(label, sizeof(label), survival->has_spear ? "SP" : "AX");
+        else snprintf(label, sizeof(label), survival->has_compass ? "CP" : (survival->torch_lit ? "TR" : "BG"));
+        draw_text(label, sx + 3.0f, y + 9.0f, 0.5f, 0xFFFFFFFF);
+    }
+
+    const float bar_x = x + 6.0f;
+    const float bar_w = width - 12.0f;
+    draw_compact_bar(bar_x, y + 27.0f, bar_w, survival->health, 0xE43B44FF);
+    draw_compact_bar(bar_x, y + 37.0f, bar_w, survival->stamina, 0xE6CC38FF);
+    draw_compact_bar(bar_x, y + 47.0f, bar_w,
+                     survival->torch_lit ? survival->torch_fuel : communal_fire_fuel,
+                     0xFF7A1AFF);
 }
 
 static void draw_debug_hud(unsigned int frame, float frame_ms, float fps,
@@ -2524,64 +2586,47 @@ int main(int argc, char **argv) {
         GX_SetScissor(0, 0, 640, 480);
 
         GRRLIB_2dMode();
-        if (use_lr_split) {
-            GRRLIB_Rectangle(mp_cam.divider_x - 1.5f, 0.0f, 3.0f, SCREEN_H, 0xFFD34EFF, true);
-        } else if (telemetry.split_2x2_enabled) {
-            GRRLIB_Rectangle(318.5f, 0.0f, 3.0f, SCREEN_H, 0xFFD34EFF, true);
-            GRRLIB_Rectangle(0.0f, 238.5f, SCREEN_W, 3.0f, 0xFFD34EFF, true);
-        }
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active) draw_ballistic_arc(&players[i], camera_yaw_rad);
             if (players[i].active && players[i].pointer_valid) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
             }
         }
-        // Top-left title + reconnect status + secondary players
-        draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
-        float recon_y = 38.0f;
+        // Global HUD spans all camera views.
+        draw_event_log(6.0f, 6.0f);
+        draw_text("ENDLESS NIGHTS", 240.0f, 8.0f, 1.0f, 0xFFFFFFFF);
+
+        static const char *phase_names[4] = {"DAWN","DAY","DUSK","NIGHT"};
+        char day_hdr[24];
+        snprintf(day_hdr, sizeof(day_hdr), "%s %d", phase_names[phase], day_count);
+        draw_text(day_hdr, 486.0f, 8.0f, 1.0f, 0xFFFFFFFF);
+        for (int i = 0; i < 4; ++i) {
+            GRRLIB_Rectangle(490.0f + i * 14.0f, 22.0f, 10.0f, 3.0f,
+                             i == phase ? 0xFFD34EFF : 0x50545CFF, true);
+        }
+        draw_skyrim_compass(camera_yaw_rad, players[0].survival.has_compass);
+
+        float recon_y = 40.0f;
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active && players[i].reconnecting) {
                 char r_label[28];
                 snprintf(r_label, sizeof(r_label), "RECONNECTING P%d", i + 1);
-                draw_text(r_label, 12, recon_y, 1, 0xFFD34EFF);
-                recon_y += 12.0f;
+                draw_text(r_label, 6.0f, recon_y, 0.5f, 0xFFD34EFF);
+                recon_y += 7.0f;
             }
         }
-        float hud_y = recon_y;
-        for (int i = 1; i < MAX_PLAYERS; ++i) {
-            if (!players[i].active) continue;
-            char p_label[16];
-            snprintf(p_label, sizeof(p_label), "P%d W%d M%d", i + 1,
-                     players[i].survival.wood, players[i].survival.meat);
-            draw_text(p_label, 12, hud_y, 1, players[i].color);
-            draw_bar(96, hud_y, 64, players[i].survival.health, 0xE43B44FF);
-            hud_y += 18.0f;
-        }
-        draw_event_log(12.0f, hud_y + 4.0f);
 
-        // Top-center day/night counter + phase pips + Skyrim compass
-        static const char *phase_names[4] = {"DAWN","DAY","DUSK","NIGHT"};
-        char day_hdr[24];
-        snprintf(day_hdr, sizeof(day_hdr), "%s %d", phase_names[phase], day_count);
-        draw_text(day_hdr, 248, 12, 2, 0xFFFFFFFF);
-        for (int i = 0; i < 4; ++i) {
-            GRRLIB_Rectangle(270 + i * 26, 36, 20, 5, i == phase ? 0xFFD34EFF : 0x50545CFF, true);
-        }
-        draw_skyrim_compass(camera_yaw_rad, players[0].survival.has_compass);
-
-        // Top-right performance / debug metrics
+#if SMOKE_TEST
         draw_debug_hud(frame, smoothed_frame_ms, fps, players, &mp_cam, &telemetry, communal_fire_fuel);
+#endif
 
-        // Bottom-left campfire fuel bar (moved from top-left)
-        draw_text("FIRE", 12, 439, 1, 0xFF9A3CFF);
-        draw_bar(12, 452, 132, communal_fire_fuel, 0xFF7A1AFF);
-
-        // Bottom-center 4-slot hotbar directly above health bar
-        draw_hotbar(&players[0].survival, 320.0f, 418.0f);
-        draw_bar(230.0f, 452.0f, 180.0f, players[0].survival.health, 0xE43B44FF);
-
-        // Bottom-right stamina bar
-        draw_bar(504.0f, 452.0f, 120.0f, players[0].survival.stamina, 0xE6CC38FF);
+        // Four persistent player panels remain visible in shared and split views.
+        const float panel_width = 154.0f;
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            draw_player_hud_panel(&players[i], i,
+                                  6.0f + (float)i * 158.0f, 416.0f,
+                                  panel_width, communal_fire_fuel);
+        }
 
         tick_event_log();
 
