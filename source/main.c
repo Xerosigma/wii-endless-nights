@@ -28,6 +28,11 @@
 #define CAMERA_SPLIT_DIST_PX 260.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
+#define GRAVITY_Z 28.0f
+#define JUMP_VELOCITY_Z 9.5f
+#define MAX_AUTO_JUMP_DELTA_Z 1.25f
+#define STEP_TOLERANCE_Z 0.35f
+
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
 static int camera_yaw_step = 1;
@@ -43,6 +48,10 @@ static float wrap_angle_rad(float angle) {
 typedef struct {
     float x;
     float y;
+    float z;
+    float vz;
+    float half_height;
+    bool grounded;
     bool active;
     float home_x;
     float home_y;
@@ -70,12 +79,16 @@ typedef struct {
     float bx;
     float by;
     float radius;
+    float z_min;
+    float z_max;
 } CapsuleCollider;
 
 typedef struct {
     float x;
     float y;
     float radius;
+    float z_min;
+    float z_max;
 } CircleCollider;
 
 typedef struct {
@@ -83,11 +96,14 @@ typedef struct {
     float min_y;
     float max_x;
     float max_y;
+    float z_min;
+    float z_max;
 } AabbCollider;
 
 typedef struct {
     float x;
     float y;
+    float z;
     int type;
     bool active;
 } DroppedItem;
@@ -123,6 +139,10 @@ typedef struct {
     bool active;
     float x;
     float y;
+    float z;
+    float vz;
+    float half_height;
+    bool grounded;
     float target_x;
     float target_y;
     float facing_x;
@@ -220,6 +240,112 @@ static float smoothstep01(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+static uint32_t chunk_hash(int chunk_x, int chunk_y, uint32_t salt) {
+    uint32_t value = (uint32_t)chunk_x * 0x8da6b343u;
+    value ^= (uint32_t)chunk_y * 0xd8163841u;
+    value ^= salt * 0xcb1ab31fu;
+    value ^= value >> 13;
+    value *= 0x85ebca6bu;
+    return value ^ (value >> 16);
+}
+
+static float hash_unit(int chunk_x, int chunk_y, uint32_t salt) {
+    return (float)(chunk_hash(chunk_x, chunk_y, salt) & 0xffffu) / 65535.0f;
+}
+
+static float chunk_base_z(int cx, int cy) {
+    if (cx == 1 && cy == 1) return 0.0f;
+    const int step = (int)(chunk_hash(cx, cy, 77u) % 5u) - 2;
+    return (float)step * 0.65f;
+}
+
+static float terrain_base_z_at(float x, float y) {
+    const int cx = (int)floorf(x / CHUNK_SIZE);
+    const int cy = (int)floorf(y / CHUNK_SIZE);
+    return chunk_base_z(cx, cy);
+}
+
+typedef struct {
+    bool has_pool;
+    float a_cx, a_cy, a_half;
+    float b_cx, b_cy, b_half;
+    float basin_depth;
+    int fish_count;
+    float fish_x[6];
+    float fish_y[6];
+    float fish_angle[6];
+} ChunkPoolSpec;
+
+static ChunkPoolSpec make_chunk_pool(int cx, int cy) {
+    ChunkPoolSpec spec = {0};
+    if (cx == 1 && cy == 1) return spec;
+    if ((chunk_hash(cx, cy, 91u) % 3u) != 0u) return spec;
+
+    const float ox = (float)cx * CHUNK_SIZE;
+    const float oy = (float)cy * CHUNK_SIZE;
+    spec.has_pool = true;
+    spec.a_cx = ox + 56.0f + hash_unit(cx, cy, 92u) * (CHUNK_SIZE - 112.0f);
+    spec.a_cy = oy + 56.0f + hash_unit(cx, cy, 93u) * (CHUNK_SIZE - 112.0f);
+    spec.a_half = 26.0f + hash_unit(cx, cy, 94u) * 18.0f;
+
+    spec.b_cx = spec.a_cx + (hash_unit(cx, cy, 95u) * 2.0f - 1.0f) * (spec.a_half * 0.9f);
+    spec.b_cy = spec.a_cy + (hash_unit(cx, cy, 96u) * 2.0f - 1.0f) * (spec.a_half * 0.9f);
+    spec.b_half = 22.0f + hash_unit(cx, cy, 97u) * 18.0f;
+    spec.basin_depth = 0.55f;
+
+    spec.fish_count = 1 + (int)(chunk_hash(cx, cy, 98u) % 6u);
+    for (int i = 0; i < spec.fish_count; ++i) {
+        const bool use_b = (i & 1) && (chunk_hash(cx, cy, 120u + (uint32_t)i) & 1u);
+        const float pcx = use_b ? spec.b_cx : spec.a_cx;
+        const float pcy = use_b ? spec.b_cy : spec.a_cy;
+        const float ph = (use_b ? spec.b_half : spec.a_half) * 0.55f;
+        spec.fish_x[i] = pcx + (hash_unit(cx, cy, 200u + (uint32_t)i * 2u) * 2.0f - 1.0f) * ph;
+        spec.fish_y[i] = pcy + (hash_unit(cx, cy, 201u + (uint32_t)i * 2u) * 2.0f - 1.0f) * ph;
+        spec.fish_angle[i] = hash_unit(cx, cy, 250u + (uint32_t)i) * TWO_PI_F;
+    }
+    return spec;
+}
+
+static bool point_in_pool(const ChunkPoolSpec *pool, float x, float y) {
+    if (!pool->has_pool) return false;
+    const bool in_a = fabsf(x - pool->a_cx) <= pool->a_half && fabsf(y - pool->a_cy) <= pool->a_half;
+    const bool in_b = fabsf(x - pool->b_cx) <= pool->b_half && fabsf(y - pool->b_cy) <= pool->b_half;
+    return in_a || in_b;
+}
+
+static float terrain_surface_z_at(float x, float y) {
+    const int cx = (int)floorf(x / CHUNK_SIZE);
+    const int cy = (int)floorf(y / CHUNK_SIZE);
+    float z = chunk_base_z(cx, cy);
+    ChunkPoolSpec pool = make_chunk_pool(cx, cy);
+    if (point_in_pool(&pool, x, y)) z -= pool.basin_depth;
+    return z;
+}
+
+static unsigned int modulate_color_with_fog(unsigned int color, unsigned int fog_color, float t) {
+    t = clampf(t, 0.0f, 1.0f);
+    const float r = ((color >> 24) & 255) * (1.0f - t) + ((fog_color >> 24) & 255) * t;
+    const float g = ((color >> 16) & 255) * (1.0f - t) + ((fog_color >> 16) & 255) * t;
+    const float b = ((color >> 8) & 255) * (1.0f - t) + ((fog_color >> 8) & 255) * t;
+    const unsigned char a = (unsigned char)(color & 255);
+    return ((unsigned int)clampf(r, 0.0f, 255.0f) << 24)
+         | ((unsigned int)clampf(g, 0.0f, 255.0f) << 16)
+         | ((unsigned int)clampf(b, 0.0f, 255.0f) << 8)
+         | (unsigned int)a;
+}
+
+static void apply_time_of_day_gx_fog(int phase, unsigned int fog_color) {
+    static const f32 fog_start[4] = { 16.0f, 24.0f, 14.0f, 9.5f };
+    static const f32 fog_end[4]   = { 44.0f, 62.0f, 38.0f, 26.0f };
+    GXColor gx_fog = {
+        (u8)((fog_color >> 24) & 255),
+        (u8)((fog_color >> 16) & 255),
+        (u8)((fog_color >> 8) & 255),
+        255
+    };
+    GX_SetFog(GX_FOG_LIN, fog_start[phase], fog_end[phase], 0.1f, 100.0f, gx_fog);
+}
+
 static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
                                       MultiplayerCameraState *cam) {
     int first = -1;
@@ -309,6 +435,10 @@ static void draw_pip_overlay(const PlayerSlot players[MAX_PLAYERS],
     }
 }
 
+static bool vertical_overlap(float a_min, float a_max, float b_min, float b_max) {
+    return (a_min <= b_max + STEP_TOLERANCE_Z) && (b_min <= a_max + STEP_TOLERANCE_Z);
+}
+
 static float point_segment_distance(float px, float py, const CapsuleCollider *capsule) {
     const float dx = capsule->bx - capsule->ax;
     const float dy = capsule->by - capsule->ay;
@@ -325,12 +455,18 @@ static float point_segment_distance(float px, float py, const CapsuleCollider *c
 
 static bool capsule_circle_overlap(const CapsuleCollider *capsule,
                                    const CircleCollider *circle) {
+    if (!vertical_overlap(capsule->z_min, capsule->z_max, circle->z_min, circle->z_max)) {
+        return false;
+    }
     return point_segment_distance(circle->x, circle->y, capsule)
         < capsule->radius + circle->radius;
 }
 
 static bool capsule_capsule_overlap(const CapsuleCollider *a,
                                     const CapsuleCollider *b) {
+    if (!vertical_overlap(a->z_min, a->z_max, b->z_min, b->z_max)) {
+        return false;
+    }
     const float radius = a->radius + b->radius;
     return point_segment_distance(a->ax, a->ay, b) < radius
         || point_segment_distance(a->bx, a->by, b) < radius
@@ -340,6 +476,9 @@ static bool capsule_capsule_overlap(const CapsuleCollider *a,
 
 static bool capsule_aabb_overlap(const CapsuleCollider *capsule,
                                  const AabbCollider *box) {
+    if (!vertical_overlap(capsule->z_min, capsule->z_max, box->z_min, box->z_max)) {
+        return false;
+    }
     const float center_x = (capsule->ax + capsule->bx) * 0.5f;
     const float center_y = (capsule->ay + capsule->by) * 0.5f;
     const float closest_x = clampf(center_x, box->min_x, box->max_x);
@@ -348,7 +487,8 @@ static bool capsule_aabb_overlap(const CapsuleCollider *capsule,
 }
 
 static CapsuleCollider make_capsule(float x, float y, float facing_x,
-                                    float facing_y, float half_length, float radius) {
+                                    float facing_y, float half_length, float radius,
+                                    float z, float half_height) {
     const float length = sqrtf(facing_x * facing_x + facing_y * facing_y);
     if (length > 0.0f) {
         facing_x /= length;
@@ -359,7 +499,8 @@ static CapsuleCollider make_capsule(float x, float y, float facing_x,
     }
     return (CapsuleCollider) {
         x - facing_x * half_length, y - facing_y * half_length,
-        x + facing_x * half_length, y + facing_y * half_length, radius
+        x + facing_x * half_length, y + facing_y * half_length, radius,
+        z - half_height, z + half_height
     };
 }
 
@@ -379,16 +520,6 @@ static bool move_toward(float *x, float *y, float target_x, float target_y, floa
     return true;
 }
 
-static void move_away(float *x, float *y, float danger_x, float danger_y, float speed) {
-    const float dx = *x - danger_x;
-    const float dy = *y - danger_y;
-    const float distance = sqrtf(dx * dx + dy * dy);
-    if (distance > 0.0f) {
-        *x += dx / distance * speed;
-        *y += dy / distance * speed;
-    }
-}
-
 static float world_x(float game_x) {
     return (game_x - camera_game_x) / 28.0f;
 }
@@ -404,17 +535,17 @@ static void draw_box(float screen_x, float screen_y, float elevation,
     GRRLIB_DrawCube(1.0f, true, color);
 }
 
-static void draw_capsule(float x, float y, unsigned int color) {
+static void draw_capsule(float x, float y, float z, unsigned int color) {
     const float wx = world_x(x);
     const float wz = world_z(y);
-    GRRLIB_ObjectView(wx, 0.65f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_ObjectView(wx, z + 0.65f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawCylinder(0.28f, 0.8f, 12, true, color);
-    GRRLIB_ObjectView(wx, 1.45f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_ObjectView(wx, z + 1.45f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawSphere(0.28f, 8, 8, true, color);
 }
 
 static void draw_target(float x, float y) {
-    draw_box(x, y, 0.035f, 0.7f, 0.05f, 0.7f, 0xFFD34EFF);
+    draw_box(x, y, terrain_surface_z_at(x, y) + 0.035f, 0.7f, 0.05f, 0.7f, 0xFFD34EFF);
 }
 
 static void draw_pointer(float x, float y) {
@@ -425,57 +556,45 @@ static void draw_pointer(float x, float y) {
 static void draw_tree(const Entity *tree) {
     const float wx = world_x(tree->x);
     const float wz = world_z(tree->y);
+    const float base = tree->z;
     if (!tree->active) {
-        GRRLIB_ObjectView(wx, 0.16f, wz, 0, 0, 0, 1, 1, 1);
+        GRRLIB_ObjectView(wx, base + 0.16f, wz, 0, 0, 0, 1, 1, 1);
         GRRLIB_DrawCylinder(0.26f, 0.3f, 10, true, 0x75401FFF);
         return;
     }
-    GRRLIB_ObjectView(wx, 1.5f, wz, 0, 0, 0, 1, 1, 1);
+    GRRLIB_ObjectView(wx, base + 1.5f, wz, 0, 0, 0, 1, 1, 1);
     GRRLIB_DrawCylinder(0.30f, 3.0f, 10, true, 0x75401FFF);
-    GRRLIB_ObjectView(wx, 3.6f, wz, 0, 0, 0, 1.25f, 1.05f, 1.25f);
+    GRRLIB_ObjectView(wx, base + 3.6f, wz, 0, 0, 0, 1.25f, 1.05f, 1.25f);
     GRRLIB_DrawSphere(1.15f, 8, 8, true, 0x318C49FF);
 }
 
 static void draw_rabbit(const Entity *rabbit) {
     if (!rabbit->active) return;
-    draw_box(rabbit->x, rabbit->y, 0.24f, 0.42f, 0.38f, 0.55f, 0x8B5A2BFF);
-    draw_box(rabbit->x - 4, rabbit->y - 2, 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
-    draw_box(rabbit->x + 4, rabbit->y - 2, 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
+    draw_box(rabbit->x, rabbit->y, rabbit->z + 0.24f, 0.42f, 0.38f, 0.55f, 0x8B5A2BFF);
+    draw_box(rabbit->x - 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
+    draw_box(rabbit->x + 4, rabbit->y - 2, rabbit->z + 0.62f, 0.10f, 0.42f, 0.10f, 0x8B5A2BFF);
 }
 
 static void draw_wolf(const Entity *wolf, bool big) {
     if (!wolf->active) return;
     const float scale = big ? 1.45f : 1.0f;
-    draw_box(wolf->x, wolf->y, 0.38f * scale,
+    draw_box(wolf->x, wolf->y, wolf->z + 0.38f * scale,
              0.95f * scale, 0.58f * scale, 1.35f * scale,
              big ? 0x30343BFF : 0x777D85FF);
-    draw_box(wolf->x, wolf->y - 18, 0.48f * scale,
+    draw_box(wolf->x, wolf->y - 18, wolf->z + 0.48f * scale,
              0.62f * scale, 0.55f * scale, 0.55f * scale,
              big ? 0x30343BFF : 0x777D85FF);
 }
 
-static void draw_fire(float x, float y, float fuel) {
-    draw_box(x, y, 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF);
-    draw_box(x, y, 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF);
+static void draw_fire(float x, float y, float z, float fuel) {
+    draw_box(x, y, z + 0.10f, 1.2f, 0.18f, 0.28f, 0x6B3519FF);
+    draw_box(x, y, z + 0.10f, 0.28f, 0.18f, 1.2f, 0x6B3519FF);
     if (fuel > 0.0f) {
-        GRRLIB_ObjectView(world_x(x), 0.62f, world_z(y), 0, 0, 0, 1, 1, 1);
+        GRRLIB_ObjectView(world_x(x), z + 0.62f, world_z(y), 0, 0, 0, 1, 1, 1);
         GRRLIB_DrawCone(0.42f, 1.15f, 12, true, 0xFF5A16FF);
-        GRRLIB_ObjectView(world_x(x), 0.70f, world_z(y), 0, 0, 0, 1, 1, 1);
+        GRRLIB_ObjectView(world_x(x), z + 0.70f, world_z(y), 0, 0, 0, 1, 1, 1);
         GRRLIB_DrawCone(0.22f, 0.78f, 10, true, 0xFFD34EFF);
     }
-}
-
-static uint32_t chunk_hash(int chunk_x, int chunk_y, uint32_t salt) {
-    uint32_t value = (uint32_t)chunk_x * 0x8da6b343u;
-    value ^= (uint32_t)chunk_y * 0xd8163841u;
-    value ^= salt * 0xcb1ab31fu;
-    value ^= value >> 13;
-    value *= 0x85ebca6bu;
-    return value ^ (value >> 16);
-}
-
-static float hash_unit(int chunk_x, int chunk_y, uint32_t salt) {
-    return (float)(chunk_hash(chunk_x, chunk_y, salt) & 0xffffu) / 65535.0f;
 }
 
 static bool procedural_collision(const CapsuleCollider *player,
@@ -486,13 +605,16 @@ static bool procedural_collision(const CapsuleCollider *player,
         for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
+            const float base_z = chunk_base_z(cx, cy);
             const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             for (uint32_t slot = 0; slot < 3; ++slot) {
                 if (ov && (ov->tree_mask & (1u << slot))) continue;
                 CircleCollider tree = {
                     origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
                     origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
-                    14.0f
+                    14.0f,
+                    base_z,
+                    base_z + 3.0f
                 };
                 if (distance_between(tree.x, tree.y, 320.0f, 350.0f) > 115.0f
                     && capsule_circle_overlap(player, &tree)) return true;
@@ -503,7 +625,8 @@ static bool procedural_collision(const CapsuleCollider *player,
                     + sinf((float)frame * 0.025f + (float)cx) * 12.0f;
                 const float rabbit_y = origin_y + 30.0f
                     + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f);
-                CapsuleCollider rabbit = make_capsule(rabbit_x, rabbit_y, 1, 0, 9, 7);
+                CapsuleCollider rabbit = make_capsule(rabbit_x, rabbit_y, 1, 0, 9, 7,
+                                                    base_z + 0.35f, 0.35f);
                 if (capsule_capsule_overlap(player, &rabbit)) return true;
             }
             if ((chunk_hash(cx, cy, 30u) % 7u) == 0u && !(ov && ov->wolf_dead)) {
@@ -513,7 +636,7 @@ static bool procedural_collision(const CapsuleCollider *player,
                 const float wolf_y = origin_y + 36.0f
                     + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f);
                 CapsuleCollider wolf = make_capsule(wolf_x, wolf_y,
-                    cosf(angle), sinf(angle), 15, 9);
+                    cosf(angle), sinf(angle), 15, 9, base_z + 0.55f, 0.55f);
                 if (capsule_capsule_overlap(player, &wolf)) return true;
             }
         }
@@ -525,43 +648,110 @@ static bool fixed_collision(const CapsuleCollider *player, Entity *trees, int tr
                             Entity *rabbits, int rabbit_count, Entity *wolf,
                             Entity *big_wolf) {
     for (int i = 0; i < tree_count; ++i) {
-        CircleCollider tree = {trees[i].x, trees[i].y, 14.0f};
+        CircleCollider tree = {trees[i].x, trees[i].y, 14.0f, trees[i].z, trees[i].z + 3.0f};
         if (trees[i].active && capsule_circle_overlap(player, &tree)) return true;
     }
     for (int i = 0; i < rabbit_count; ++i) {
-        CapsuleCollider animal = make_capsule(rabbits[i].x, rabbits[i].y, 1, 0, 9, 7);
+        CapsuleCollider animal = make_capsule(rabbits[i].x, rabbits[i].y, 1, 0, 9, 7,
+                                            rabbits[i].z + 0.35f, 0.35f);
         if (rabbits[i].active && capsule_capsule_overlap(player, &animal)) return true;
     }
     if (wolf->active) {
-        CapsuleCollider animal = make_capsule(wolf->x, wolf->y, 1, 0, 15, 9);
+        CapsuleCollider animal = make_capsule(wolf->x, wolf->y, 1, 0, 15, 9,
+                                            wolf->z + 0.55f, 0.55f);
         if (capsule_capsule_overlap(player, &animal)) return true;
     }
     if (big_wolf->active) {
-        CapsuleCollider animal = make_capsule(big_wolf->x, big_wolf->y, 1, 0, 22, 13);
+        CapsuleCollider animal = make_capsule(big_wolf->x, big_wolf->y, 1, 0, 22, 13,
+                                            big_wolf->z + 0.75f, 0.75f);
         if (capsule_capsule_overlap(player, &animal)) return true;
     }
     return false;
 }
 
+static void draw_cliff_skirt(float x0, float z0, float x1, float z1,
+                             float top_y, float bot_y, unsigned int color) {
+    if (fabsf(top_y - bot_y) < 0.01f) return;
+    const float mid_x = (x0 + x1) * 0.5f;
+    const float mid_z = (z0 + z1) * 0.5f;
+    const float height = fabsf(top_y - bot_y);
+    const float center_y = (top_y + bot_y) * 0.5f;
+    const float span_x = fabsf(x1 - x0);
+    const float span_z = fabsf(z1 - z0);
+    GRRLIB_ObjectView(mid_x, center_y, mid_z, 0, 0, 0,
+                      span_x > 0.01f ? span_x : 0.14f,
+                      height,
+                      span_z > 0.01f ? span_z : 0.14f);
+    GRRLIB_DrawCube(1.0f, true, color);
+}
+
 static void draw_procedural_chunks(float player_x, float player_y,
-                                   unsigned int frame, unsigned int ground_color) {
+                                   unsigned int frame, unsigned int ground_color,
+                                   unsigned int fog_color) {
     const int center_x = (int)floorf(player_x / CHUNK_SIZE);
     const int center_y = (int)floorf(player_y / CHUNK_SIZE);
+    static const unsigned int cliff_browns[3] = {0x6E472BFF, 0x5A3821FF, 0x472C19FF};
 
     for (int cy = center_y - CHUNK_RADIUS; cy <= center_y + CHUNK_RADIUS; ++cy) {
         for (int cx = center_x - CHUNK_RADIUS; cx <= center_x + CHUNK_RADIUS; ++cx) {
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
+            const float base_z = chunk_base_z(cx, cy);
+            const float dist_chunks = fmaxf(fabsf((float)(cx - center_x)), fabsf((float)(cy - center_y)));
+            const float fog_t = clampf((dist_chunks - 1.0f) / 2.2f, 0.0f, 0.72f);
+
             const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
-                     -0.35f, 8.02f, 0.5f, 8.02f, ground_color);
+                     base_z - 0.35f, 8.02f, 0.5f, 8.02f,
+                     modulate_color_with_fog(ground_color, fog_color, fog_t));
+
+            const float x0 = world_x(origin_x);
+            const float x1 = world_x(origin_x + CHUNK_SIZE);
+            const float z0 = world_z(origin_y);
+            const float z1 = world_z(origin_y + CHUNK_SIZE);
+            const float n_z = chunk_base_z(cx, cy - 1);
+            const float s_z = chunk_base_z(cx, cy + 1);
+            const float w_z = chunk_base_z(cx - 1, cy);
+            const float e_z = chunk_base_z(cx + 1, cy);
+            if (base_z > n_z) draw_cliff_skirt(x0, z0, x1, z0, base_z - 0.1f, n_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t));
+            if (base_z > s_z) draw_cliff_skirt(x0, z1, x1, z1, base_z - 0.1f, s_z - 0.6f, modulate_color_with_fog(cliff_browns[1], fog_color, fog_t));
+            if (base_z > w_z) draw_cliff_skirt(x0, z0, x0, z1, base_z - 0.1f, w_z - 0.6f, modulate_color_with_fog(cliff_browns[2], fog_color, fog_t));
+            if (base_z > e_z) draw_cliff_skirt(x1, z0, x1, z1, base_z - 0.1f, e_z - 0.6f, modulate_color_with_fog(cliff_browns[0], fog_color, fog_t));
+
+            ChunkPoolSpec pool = make_chunk_pool(cx, cy);
+            if (pool.has_pool) {
+                const float basin_z = base_z - pool.basin_depth;
+                draw_box(pool.a_cx, pool.a_cy, basin_z - 0.25f,
+                         pool.a_half / 28.0f, 0.22f, pool.a_half / 28.0f,
+                         modulate_color_with_fog(0x3B2A1EFF, fog_color, fog_t));
+                draw_box(pool.b_cx, pool.b_cy, basin_z - 0.26f,
+                         pool.b_half / 28.0f, 0.22f, pool.b_half / 28.0f,
+                         modulate_color_with_fog(0x332419FF, fog_color, fog_t));
+
+                for (int fi = 0; fi < pool.fish_count; ++fi) {
+                    const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 8.0f;
+                    const float fx = pool.fish_x[fi] + cosf(pool.fish_angle[fi]) * swim;
+                    const float fy = pool.fish_y[fi] + sinf(pool.fish_angle[fi]) * swim;
+                    draw_box(fx, fy, basin_z - 0.06f, 0.26f, 0.04f, 0.12f, 0x101318FF);
+                }
+
+                GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+                const unsigned int water_tint = modulate_color_with_fog(0x2878B899, fog_color, fog_t * 0.6f);
+                draw_box(pool.a_cx, pool.a_cy, base_z - 0.05f,
+                         (pool.a_half - 1.5f) / 28.0f, 0.04f, (pool.a_half - 1.5f) / 28.0f,
+                         water_tint);
+                draw_box(pool.b_cx, pool.b_cy, base_z - 0.055f,
+                         (pool.b_half - 1.5f) / 28.0f, 0.04f, (pool.b_half - 1.5f) / 28.0f,
+                         water_tint);
+                GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+            }
 
             for (uint32_t slot = 0; slot < 3; ++slot) {
                 const bool harvested = ov && (ov->tree_mask & (1u << slot));
                 Entity tree = {
                     origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
                     origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
-                    !harvested
+                    base_z, 0.0f, 1.5f, true, !harvested
                 };
                 draw_tree(&tree);
             }
@@ -571,7 +761,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                     origin_x + 30.0f + hash_unit(cx, cy, 21u) * (CHUNK_SIZE - 60.0f)
                         + sinf((float)frame * 0.025f + (float)cx) * 12.0f,
                     origin_y + 30.0f + hash_unit(cx, cy, 22u) * (CHUNK_SIZE - 60.0f),
-                    true
+                    base_z, 0.0f, 0.35f, true, true
                 };
                 draw_rabbit(&rabbit);
             }
@@ -580,7 +770,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
                 Entity roaming_wolf = {
                     origin_x + 36.0f + hash_unit(cx, cy, 31u) * (CHUNK_SIZE - 72.0f),
                     origin_y + 36.0f + hash_unit(cx, cy, 32u) * (CHUNK_SIZE - 72.0f),
-                    true
+                    base_z, 0.0f, 0.55f, true, true
                 };
                 draw_wolf(&roaming_wolf, false);
             }
@@ -594,11 +784,12 @@ static void draw_bar(float x, float y, float width, float value, unsigned int co
                      6, color, true);
 }
 
-static void interact(float px, float py, Entity *trees, int tree_count,
+static void interact(float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
     for (int i = 0; i < tree_count; ++i) {
-        if (trees[i].active && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
+        if (trees[i].active && fabsf(pz - trees[i].z) <= 2.2f
+            && distance_between(px, py, trees[i].x, trees[i].y) < 50.0f) {
             trees[i].active = false;
             survival->wood += 2;
             audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
@@ -606,27 +797,31 @@ static void interact(float px, float py, Entity *trees, int tree_count,
         }
     }
     for (int i = 0; i < rabbit_count; ++i) {
-        if (rabbits[i].active && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
+        if (rabbits[i].active && fabsf(pz - rabbits[i].z) <= 2.0f
+            && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
             rabbits[i].active = false;
             survival->meat += 1;
             audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
             return;
         }
     }
-    if (wolf->active && distance_between(px, py, wolf->x, wolf->y) < 48.0f) {
+    if (wolf->active && fabsf(pz - wolf->z) <= 2.0f
+        && distance_between(px, py, wolf->x, wolf->y) < 48.0f) {
         wolf->active = false;
         survival->meat += 2;
         audio_trigger_sfx(audio, AUDIO_SFX_SNARL);
         return;
     }
-    if (big_wolf->active && distance_between(px, py, big_wolf->x, big_wolf->y) < 52.0f) {
+    if (big_wolf->active && fabsf(pz - big_wolf->z) <= 2.2f
+        && distance_between(px, py, big_wolf->x, big_wolf->y) < 52.0f) {
         big_wolf->active = false;
         survival->meat += 3;
         audio_trigger_sfx(audio, AUDIO_SFX_HOWL);
         return;
     }
-    if (distance_between(px, py, 320.0f, 305.0f) < 75.0f &&
-        survival->selected == 0 && survival->wood > 0) {
+    if (fabsf(pz - terrain_surface_z_at(320.0f, 305.0f)) <= 2.2f
+        && distance_between(px, py, 320.0f, 305.0f) < 75.0f
+        && survival->selected == 0 && survival->wood > 0) {
         --survival->wood;
         const float fuel_gain = roll_range_f(24.0f, 42.0f, frame ^ (uint32_t)(px * 13.0f) ^ 0x51A7u);
         survival->fire_fuel = clampf(survival->fire_fuel + fuel_gain, 0.0f, MAX_STAT_CAP);
@@ -640,6 +835,8 @@ static void interact(float px, float py, Entity *trees, int tree_count,
         for (int cx = center_x - 1; cx <= center_x + 1; ++cx) {
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
+            const float base_z = chunk_base_z(cx, cy);
+            if (fabsf(pz - base_z) > 2.2f) continue;
             ChunkOverride *ov = find_chunk_override(cx, cy, false);
             for (uint32_t slot = 0; slot < 3; ++slot) {
                 if (ov && (ov->tree_mask & (1u << slot))) continue;
@@ -680,7 +877,8 @@ static void interact(float px, float py, Entity *trees, int tree_count,
     }
 }
 
-static bool entity_blocked(float x, float y, float facing_x, float facing_y,
+static bool entity_blocked(float x, float y, float z, float half_height,
+                           float facing_x, float facing_y,
                            float half_len, float radius,
                            Entity *trees, int tree_count,
                            Entity *rabbits, int rabbit_count,
@@ -689,7 +887,8 @@ static bool entity_blocked(float x, float y, float facing_x, float facing_y,
     if (x < 15.0f || x > SCREEN_W - 15.0f || y < GROUND_TOP + 15.0f || y > SCREEN_H - 15.0f) {
         return true;
     }
-    const CapsuleCollider col = make_capsule(x, y, facing_x, facing_y, half_len, radius);
+    const CapsuleCollider col = make_capsule(x, y, facing_x, facing_y, half_len, radius,
+                                           z + half_height, half_height);
     return fixed_collision(&col, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf)
         || procedural_collision(&col, x, y, frame);
 }
@@ -740,7 +939,17 @@ static bool steer_step(Entity *ent, float goal_x, float goal_y, float speed,
             }
         }
 
-        if (!entity_blocked(nx, ny, dir_x, dir_y, half_len, radius,
+        const float target_ground_z = terrain_surface_z_at(nx, ny);
+        const float delta_z = target_ground_z - ent->z;
+        if (delta_z > MAX_AUTO_JUMP_DELTA_Z && ent->grounded) {
+            continue;
+        }
+        if (delta_z > STEP_TOLERANCE_Z && ent->grounded) {
+            ent->vz = JUMP_VELOCITY_Z;
+            ent->grounded = false;
+        }
+
+        if (!entity_blocked(nx, ny, ent->z, ent->half_height, dir_x, dir_y, half_len, radius,
                             trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame)) {
             ent->vx = nx - ent->x;
             ent->vy = ny - ent->y;
@@ -755,11 +964,30 @@ static bool steer_step(Entity *ent, float goal_x, float goal_y, float speed,
     return false;
 }
 
+static void step_entity_vertical(float *z, float *vz, bool *grounded,
+                                 float ground_z, float dt) {
+    if (!(*grounded) || *z > ground_z + 0.01f) {
+        *vz -= GRAVITY_Z * dt;
+        *z += *vz * dt;
+        if (*z <= ground_z) {
+            *z = ground_z;
+            *vz = 0.0f;
+            *grounded = true;
+        } else {
+            *grounded = false;
+        }
+    } else {
+        *z = ground_z;
+        *vz = 0.0f;
+        *grounded = true;
+    }
+}
+
 static void update_rabbits(Entity *rabbits, int rabbit_count,
                            const PlayerSlot players[MAX_PLAYERS],
                            Entity *trees, int tree_count,
                            Entity *wolf, Entity *big_wolf,
-                           unsigned int frame) {
+                           unsigned int frame, float dt) {
     for (int i = 0; i < rabbit_count; ++i) {
         Entity *r = &rabbits[i];
         if (!r->active) continue;
@@ -787,6 +1015,7 @@ static void update_rabbits(Entity *rabbits, int rabbit_count,
             steer_step(r, gx, gy, 0.42f, 9.0f, 7.0f,
                        false, 0.0f, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
         }
+        step_entity_vertical(&r->z, &r->vz, &r->grounded, terrain_surface_z_at(r->x, r->y), dt);
     }
 }
 
@@ -796,7 +1025,7 @@ static void update_wolf_ai(Entity *w, bool is_big,
                            Entity *trees, int tree_count,
                            Entity *rabbits, int rabbit_count,
                            Entity *wolf, Entity *big_wolf,
-                           unsigned int frame) {
+                           unsigned int frame, float dt) {
     if (!w->active) return;
     if (w->home_x == 0.0f && w->home_y == 0.0f) {
         w->home_x = w->x;
@@ -835,8 +1064,11 @@ static void update_wolf_ai(Entity *w, bool is_big,
 
     steer_step(w, goal_x, goal_y, speed, half_len, radius,
                !is_big, fire_fuel, trees, tree_count, rabbits, rabbit_count, wolf, big_wolf, frame);
+    step_entity_vertical(&w->z, &w->vz, &w->grounded, terrain_surface_z_at(w->x, w->y), dt);
 
-    if (distance_between(w->x, w->y, players[target].x, players[target].y) < 27.0f && frame % 30 == 0) {
+    if (distance_between(w->x, w->y, players[target].x, players[target].y) < 27.0f
+        && fabsf(w->z - players[target].z) <= 2.0f
+        && frame % 30 == 0) {
         const float dmg = is_big
             ? roll_range_f(6.0f, 12.0f, frame ^ 0xB5297A4Du)
             : roll_range_f(3.0f, 9.0f, frame ^ 0x68E31DA4u);
@@ -858,38 +1090,28 @@ int main(int argc, char **argv) {
     audio_init(&audio);
     audio_trigger_voice_cue(&audio, "ENDLESS NIGHTS");
 
-    float player_x = 320.0f;
-    float player_y = 390.0f;
-    float target_x = player_x;
-    float target_y = player_y;
-    float pointer_x = 320.0f;
-    float pointer_y = 240.0f;
-    bool pointer_valid = false;
     unsigned int frame = 0;
     float communal_fire_fuel = 20.0f;
     Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0};
     Entity trees[3] = {
-        {105,330,true,105,330,0,0,0,0,0,0,0},
-        {515,315,true,515,315,0,0,0,0,0,0,0},
-        {185,420,true,185,420,0,0,0,0,0,0,0}
+        {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,0},
+        {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,0},
+        {185,420,0,0,1.5f,true,true,185,420,0,0,0,0,0,0,0}
     };
     Entity rabbits[2] = {
-        {455,410,true,455,410,0,0,0,0,0,0,roll_die(3, 101u)},
-        {245,350,true,245,350,0,0,0,0,0,0,roll_die(3, 202u)}
+        {455,410,0,0,0.35f,true,true,455,410,0,0,0,0,0,0,roll_die(3, 101u)},
+        {245,350,0,0,0.35f,true,true,245,350,0,0,0,0,0,0,roll_die(3, 202u)}
     };
-    Entity wolf = {585,400,true,585,400,0,0,0,0,0,0,roll_die(6, 303u)};
-    Entity big_wolf = {45,260,false,45,260,0,0,0,0,0,0,roll_die(6, 404u)};
+    Entity wolf = {585,400,0,0,0.55f,true,true,585,400,0,0,0,0,0,0,roll_die(6, 303u)};
+    Entity big_wolf = {45,260,0,0,0.75f,true,false,45,260,0,0,0,0,0,0,roll_die(6, 404u)};
     DroppedItem dropped_items[8] = {{0}};
-    float rabbit_direction = 1.0f;
-    float player_facing_x = 1.0f;
-    float player_facing_y = 0.0f;
     int last_phase = -1;
 
     PlayerSlot players[MAX_PLAYERS] = {
-        {WPAD_CHAN_0, true, 320.0f, 390.0f, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
 
@@ -921,6 +1143,7 @@ int main(int argc, char **argv) {
                 const float angle = (float)(frame & 31) * 0.2f;
                 big_wolf.x = clampf(players[farthest].x + cosf(angle) * 48.0f, 15.0f, SCREEN_W - 15.0f);
                 big_wolf.y = clampf(players[farthest].y + sinf(angle) * 48.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+                big_wolf.z = terrain_surface_z_at(big_wolf.x, big_wolf.y);
                 big_wolf.target_player = farthest;
                 big_wolf.hp = roll_die(6, frame ^ 0x9E3779B9u);
                 big_wolf.active = true;
@@ -977,13 +1200,15 @@ int main(int argc, char **argv) {
             }
             if (p_down & WPAD_BUTTON_B) {
                 CapsuleCollider pickup_capsule = make_capsule(
-                    players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 12, 12);
+                    players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 12, 12,
+                    players[i].z + players[i].half_height, players[i].half_height);
                 bool picked_up = false;
                 for (int d = 0; d < 8; ++d) {
                     if (!dropped_items[d].active) continue;
                     AabbCollider item_box = {
                         dropped_items[d].x - 8, dropped_items[d].y - 8,
-                        dropped_items[d].x + 8, dropped_items[d].y + 8
+                        dropped_items[d].x + 8, dropped_items[d].y + 8,
+                        dropped_items[d].z - 0.6f, dropped_items[d].z + 0.6f
                     };
                     if (capsule_aabb_overlap(&pickup_capsule, &item_box)) {
                         if (dropped_items[d].type == 0) ++players[i].survival.wood;
@@ -997,7 +1222,7 @@ int main(int argc, char **argv) {
                 if (!picked_up) {
                     Survival slot_view = players[i].survival;
                     slot_view.fire_fuel = communal_fire_fuel;
-                    interact(players[i].x, players[i].y, trees, 3, rabbits, 2,
+                    interact(players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
                              &wolf, &big_wolf, &slot_view, &audio, frame);
                     players[i].survival.wood = slot_view.wood;
                     players[i].survival.meat = slot_view.meat;
@@ -1006,8 +1231,6 @@ int main(int argc, char **argv) {
             }
             if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
                 --players[i].survival.meat;
-                const float heal_amt = roll_range_f(10.0f, 30.0f, frame ^ (uint32_t)(i * 7919 + players[i].survival.meat * 101));
-                players[i].survival.health = clampf(players[i].survival.health + heal_amt, 0.0f, MAX_STAT_CAP);
                 players[i].survival.stamina = clampf(players[i].survival.stamina + roll_range_f(18.0f, 36.0f, frame ^ 0x27D4EB2Du), 0.0f, MAX_STAT_CAP);
                 audio_trigger_sfx(&audio, AUDIO_SFX_BIRD3);
             }
@@ -1017,9 +1240,10 @@ int main(int argc, char **argv) {
                 if (can_drop) {
                     for (int d = 0; d < 8; ++d) {
                         if (!dropped_items[d].active) {
+                            const float dx = players[i].x + players[i].facing_x * 24.0f;
+                            const float dy = players[i].y + players[i].facing_y * 24.0f;
                             dropped_items[d] = (DroppedItem) {
-                                players[i].x + players[i].facing_x * 24.0f,
-                                players[i].y + players[i].facing_y * 24.0f,
+                                dx, dy, terrain_surface_z_at(dx, dy),
                                 players[i].survival.selected, true
                             };
                             if (players[i].survival.selected == 0) --players[i].survival.wood;
@@ -1035,6 +1259,7 @@ int main(int argc, char **argv) {
 
         audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
 
+        const float dt = 1.0f / 60.0f;
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
             const float old_px = players[i].x;
@@ -1049,15 +1274,32 @@ int main(int argc, char **argv) {
             const bool p_moving = move_toward(&players[i].x, &players[i].y,
                                               players[i].target_x, players[i].target_y,
                                               players[i].survival.stamina > 0.0f ? 2.5f : 1.0f);
-#if !SMOKE_TEST
-            const CapsuleCollider p_col = make_capsule(
-                players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 7, 9);
-            if (fixed_collision(&p_col, trees, 3, rabbits, 2, &wolf, &big_wolf)
-                || procedural_collision(&p_col, players[i].x, players[i].y, frame)) {
+
+            const float next_ground_z = terrain_surface_z_at(players[i].x, players[i].y);
+            const float delta_z = next_ground_z - players[i].z;
+            if (delta_z > MAX_AUTO_JUMP_DELTA_Z && players[i].grounded) {
                 players[i].x = old_px;
                 players[i].y = old_py;
-            }
+            } else {
+                if (delta_z > STEP_TOLERANCE_Z && players[i].grounded) {
+                    players[i].vz = JUMP_VELOCITY_Z;
+                    players[i].grounded = false;
+                }
+#if !SMOKE_TEST
+                const CapsuleCollider p_col = make_capsule(
+                    players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 7, 9,
+                    players[i].z + players[i].half_height, players[i].half_height);
+                if (fixed_collision(&p_col, trees, 3, rabbits, 2, &wolf, &big_wolf)
+                    || procedural_collision(&p_col, players[i].x, players[i].y, frame)) {
+                    players[i].x = old_px;
+                    players[i].y = old_py;
+                }
 #endif
+            }
+
+            step_entity_vertical(&players[i].z, &players[i].vz, &players[i].grounded,
+                                 terrain_surface_z_at(players[i].x, players[i].y), dt);
+
             const float stam_step = p_moving
                 ? -roll_range_f(0.018f, 0.036f, frame ^ (uint32_t)(i * 313u))
                 : roll_range_f(0.009f, 0.018f, frame ^ (uint32_t)(i * 977u));
@@ -1078,11 +1320,11 @@ int main(int argc, char **argv) {
             }
         }
 
-        update_rabbits(rabbits, 2, players, trees, 3, &wolf, &big_wolf, frame);
+        update_rabbits(rabbits, 2, players, trees, 3, &wolf, &big_wolf, frame, dt);
         update_wolf_ai(&wolf, false, players, communal_fire_fuel,
-                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame);
+                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame, dt);
         update_wolf_ai(&big_wolf, true, players, communal_fire_fuel,
-                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame);
+                       trees, 3, rabbits, 2, &wolf, &big_wolf, frame, dt);
 
         static const unsigned int skies[4] = {0xA85D3AFF,0x4C8EC4FF,0x7C4263FF,0x07101FFF};
         static const unsigned int grounds[4] = {0x425A35FF,0x386B3CFF,0x4F4932FF,0x16251DFF};
@@ -1090,7 +1332,6 @@ int main(int argc, char **argv) {
         GRRLIB_SetBackgroundColour((sky >> 24) & 255, (sky >> 16) & 255,
                                    (sky >> 8) & 255, 255);
 
-        const float dt = 1.0f / 60.0f;
         const float yaw_delta = wrap_angle_rad(camera_target_yaw_rad - camera_yaw_rad);
         const float alpha = 1.0f - expf(-CAMERA_YAW_SMOOTH_RATE * dt);
         camera_yaw_rad = wrap_angle_rad(camera_yaw_rad + yaw_delta * alpha);
@@ -1098,6 +1339,7 @@ int main(int argc, char **argv) {
                                 sinf(camera_yaw_rad) * 17.0f,
                                 0, 1, 0, 0, 0.5f, 0);
         GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
+        apply_time_of_day_gx_fog(phase, sky);
         static const unsigned int ambient[4] = {
             0x70483AFF, 0x555B55FF, 0x593848FF, 0x15192AFF
         };
@@ -1107,22 +1349,23 @@ int main(int argc, char **argv) {
         const float fire_pulse = communal_fire_fuel > 0.0f
             ? 0.72f + 0.18f * sinf((float)frame * 0.14f) : 0.0f;
         GRRLIB_SetLightDiff(1,
-                            (guVector){world_x(320.0f), 1.6f, world_z(305.0f)},
+                            (guVector){world_x(320.0f), terrain_surface_z_at(320.0f, 305.0f) + 1.6f, world_z(305.0f)},
                             9.0f + communal_fire_fuel * 0.04f,
                             fire_pulse * communal_fire_fuel / MAX_STAT_CAP,
                             0xFF7424FF);
 
-        draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y, frame, grounds[phase]);
+        draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y,
+                               frame, grounds[phase], sky);
 
         draw_target(players[0].target_x, players[0].target_y);
         for (int i = 0; i < 3; ++i) draw_tree(&trees[i]);
         for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
         draw_wolf(&wolf, false);
         draw_wolf(&big_wolf, true);
-        draw_fire(320.0f, 305.0f, communal_fire_fuel);
+        draw_fire(320.0f, 305.0f, terrain_surface_z_at(320.0f, 305.0f), communal_fire_fuel);
         for (int i = 0; i < 8; ++i) {
             if (!dropped_items[i].active) continue;
-            draw_box(dropped_items[i].x, dropped_items[i].y, 0.14f,
+            draw_box(dropped_items[i].x, dropped_items[i].y, dropped_items[i].z + 0.14f,
                      dropped_items[i].type == 0 ? 0.55f : 0.42f,
                      0.24f,
                      dropped_items[i].type == 0 ? 0.28f : 0.42f,
@@ -1130,7 +1373,7 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (players[i].active) {
-                draw_capsule(players[i].x, players[i].y, players[i].color);
+                draw_capsule(players[i].x, players[i].y, players[i].z, players[i].color);
             }
         }
 
