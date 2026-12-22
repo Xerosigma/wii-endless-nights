@@ -52,9 +52,9 @@ static const AudioSfxSpec k_sfx_specs[AUDIO_SFX_COUNT] = {
 };
 
 static AudioEngineState *s_active_state = NULL;
-static int s_next_sfx_voice = 0;
 
 #if ENDLESS_NIGHTS_USE_ASND
+static int s_next_sfx_voice = 0;
 static int16_t s_music_ring[2][AUDIO_MUSIC_CHUNK_SAMPLES] __attribute__((aligned(32)));
 static int s_music_bank = 0;
 static uint32_t s_music_sample_cursor = 0;
@@ -79,6 +79,7 @@ static float clamp_f(float v, float lo, float hi) {
     return v;
 }
 
+#if ENDLESS_NIGHTS_USE_ASND
 static int16_t sample_melody_cycle(uint32_t sample_index, uint32_t phrase_samples, uint32_t pause_samples) {
     const uint32_t cycle_samples = phrase_samples * 2u + pause_samples;
     if (cycle_samples == 0u) return 0;
@@ -115,7 +116,6 @@ static int16_t sample_melody_cycle(uint32_t sample_index, uint32_t phrase_sample
     return 0;
 }
 
-#if ENDLESS_NIGHTS_USE_ASND
 static void fill_music_chunk(int16_t *dst, uint32_t phrase_samples, uint32_t pause_samples) {
     for (uint32_t i = 0; i < AUDIO_MUSIC_CHUNK_SAMPLES; ++i) {
         dst[i] = sample_melody_cycle(s_music_sample_cursor + i, phrase_samples, pause_samples);
