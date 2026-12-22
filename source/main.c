@@ -692,6 +692,7 @@ int main(int argc, char **argv) {
     float pointer_y = 240.0f;
     bool pointer_valid = false;
     unsigned int frame = 0;
+    float communal_fire_fuel = 20.0f;
     Survival survival = {100.0f, 100.0f, 20.0f, 0, 0, 0};
     Entity trees[3] = {{105,330,true}, {515,315,true}, {185,420,true}};
     Entity rabbits[2] = {{455,410,true}, {245,350,true}};
@@ -795,8 +796,13 @@ int main(int argc, char **argv) {
                     }
                 }
                 if (!picked_up) {
+                    Survival slot_view = players[i].survival;
+                    slot_view.fire_fuel = communal_fire_fuel;
                     interact(players[i].x, players[i].y, trees, 3, rabbits, 2,
-                             &wolf, &big_wolf, &players[i].survival, &audio, frame);
+                             &wolf, &big_wolf, &slot_view, &audio, frame);
+                    players[i].survival.wood = slot_view.wood;
+                    players[i].survival.meat = slot_view.meat;
+                    communal_fire_fuel = slot_view.fire_fuel;
                 }
             }
             if ((p_down & WPAD_BUTTON_UP) && players[i].survival.selected == 1 && players[i].survival.meat > 0) {
@@ -859,10 +865,10 @@ int main(int argc, char **argv) {
         camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
         camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
-        survival.fire_fuel = clampf(survival.fire_fuel - 0.004f, 0.0f, 100.0f);
+        communal_fire_fuel = clampf(communal_fire_fuel - 0.004f, 0.0f, 100.0f);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
-            if (survival.fire_fuel > 0.0f &&
+            if (communal_fire_fuel > 0.0f &&
                 distance_between(players[i].x, players[i].y, 320.0f, 305.0f) < 90.0f) {
                 players[i].survival.health = clampf(players[i].survival.health + 0.025f, 0.0f, 100.0f);
             }
@@ -874,8 +880,11 @@ int main(int argc, char **argv) {
 
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
-            update_wolf(&wolf, players[i].x, players[i].y, 0.45f, &players[i].survival, frame);
-            update_wolf(&big_wolf, players[i].x, players[i].y, 0.7f, &players[i].survival, frame);
+            Survival wolf_survival = players[i].survival;
+            wolf_survival.fire_fuel = communal_fire_fuel;
+            update_wolf(&wolf, players[i].x, players[i].y, 0.45f, &wolf_survival, frame);
+            update_wolf(&big_wolf, players[i].x, players[i].y, 0.7f, &wolf_survival, frame);
+            players[i].survival.health = wolf_survival.health;
         }
 
         static const unsigned int skies[4] = {0xA85D3AFF,0x4C8EC4FF,0x7C4263FF,0x07101FFF};
@@ -898,12 +907,12 @@ int main(int argc, char **argv) {
         GRRLIB_SetLightAmbient(ambient[phase]);
         GRRLIB_SetLightDiff(0, (guVector){-5.0f, 10.0f, 7.0f},
                             30.0f, 1.0f, phase == 3 ? 0x7890C0FF : 0xFFF2D0FF);
-        const float fire_pulse = survival.fire_fuel > 0.0f
+        const float fire_pulse = communal_fire_fuel > 0.0f
             ? 0.72f + 0.18f * sinf((float)frame * 0.14f) : 0.0f;
         GRRLIB_SetLightDiff(1,
                             (guVector){world_x(320.0f), 1.6f, world_z(305.0f)},
-                            9.0f + survival.fire_fuel * 0.04f,
-                            fire_pulse * survival.fire_fuel / 100.0f,
+                            9.0f + communal_fire_fuel * 0.04f,
+                            fire_pulse * communal_fire_fuel / 100.0f,
                             0xFF7424FF);
 
         draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y, frame, grounds[phase]);
@@ -913,7 +922,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 2; ++i) draw_rabbit(&rabbits[i]);
         draw_wolf(&wolf, false);
         draw_wolf(&big_wolf, true);
-        draw_fire(320.0f, 305.0f, survival.fire_fuel);
+        draw_fire(320.0f, 305.0f, communal_fire_fuel);
         for (int i = 0; i < 8; ++i) {
             if (!dropped_items[i].active) continue;
             draw_box(dropped_items[i].x, dropped_items[i].y, 0.14f,
@@ -938,7 +947,7 @@ int main(int argc, char **argv) {
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
         draw_bar(12, 40, 120, players[0].survival.health, 0xE43B44FF);
         draw_bar(12, 53, 120, players[0].survival.stamina, 0xE6CC38FF);
-        draw_bar(12, 66, 120, survival.fire_fuel, 0xFF7A1AFF);
+        draw_bar(12, 66, 120, communal_fire_fuel, 0xFF7A1AFF);
 
         for (int i = 1; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
