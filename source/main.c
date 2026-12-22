@@ -23,6 +23,10 @@
 #define PI_F 3.14159265f
 #define TWO_PI_F 6.28318530f
 
+#define MAX_PLAYERS 4
+#define CAMERA_SPLIT_DIST_PX 260.0f
+#define CAMERA_REJOIN_DIST_PX 180.0f
+
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
 static int camera_yaw_step = 1;
@@ -104,6 +108,33 @@ static ChunkOverride *find_chunk_override(int cx, int cy, bool create) {
     return entry;
 }
 
+typedef struct {
+    int chan;
+    bool active;
+    float x;
+    float y;
+    float target_x;
+    float target_y;
+    float facing_x;
+    float facing_y;
+    float pointer_x;
+    float pointer_y;
+    bool pointer_valid;
+    unsigned int color;
+    Survival survival;
+} PlayerSlot;
+
+typedef struct {
+    int active_count;
+    bool split_active;
+    float split_blend;
+    int primary_idx;
+    int secondary_idx;
+    float mid_x;
+    float mid_y;
+    float separation_px;
+} MultiplayerCameraState;
+
 static const unsigned char *glyph_rows(char c) {
     static const unsigned char glyphs[][7] = {
         {14,17,17,31,17,17,17}, {30,17,17,30,17,17,30},
@@ -156,6 +187,101 @@ static float clampf(float value, float minimum, float maximum) {
     if (value < minimum) return minimum;
     if (value > maximum) return maximum;
     return value;
+}
+
+static float smoothstep01(float edge0, float edge1, float x) {
+    if (edge1 <= edge0) return x >= edge1 ? 1.0f : 0.0f;
+    float t = clampf((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static void update_multiplayer_camera(PlayerSlot players[MAX_PLAYERS],
+                                      MultiplayerCameraState *cam) {
+    int first = -1;
+    int second = -1;
+    int count = 0;
+
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        if (!players[i].active) continue;
+        if (first < 0) first = i;
+        else if (second < 0) second = i;
+        ++count;
+    }
+
+    cam->active_count = count;
+    cam->primary_idx = (first >= 0) ? first : 0;
+    cam->secondary_idx = -1;
+    cam->separation_px = 0.0f;
+
+    if (count < 2) {
+        cam->split_active = false;
+        cam->split_blend = clampf(cam->split_blend - 0.1f, 0.0f, 1.0f);
+        if (first >= 0) {
+            cam->mid_x = players[first].x;
+            cam->mid_y = players[first].y;
+        }
+        return;
+    }
+
+    const float dist = distance_between(players[first].x, players[first].y,
+                                        players[second].x, players[second].y);
+    cam->separation_px = dist;
+    cam->mid_x = (players[first].x + players[second].x) * 0.5f;
+    cam->mid_y = (players[first].y + players[second].y) * 0.5f;
+    cam->secondary_idx = second;
+
+    if (!cam->split_active && dist > CAMERA_SPLIT_DIST_PX) {
+        cam->split_active = true;
+    } else if (cam->split_active && dist < CAMERA_REJOIN_DIST_PX) {
+        cam->split_active = false;
+    }
+
+    const float target_blend = cam->split_active
+        ? smoothstep01(CAMERA_REJOIN_DIST_PX, CAMERA_SPLIT_DIST_PX, dist)
+        : 0.0f;
+    const float alpha = 1.0f - expf(-8.0f * (1.0f / 60.0f));
+    cam->split_blend += (target_blend - cam->split_blend) * alpha;
+    if (cam->split_blend < 0.01f && !cam->split_active) cam->split_blend = 0.0f;
+}
+
+static void draw_pip_overlay(const PlayerSlot players[MAX_PLAYERS],
+                             const MultiplayerCameraState *cam) {
+    if (cam->split_blend <= 0.01f || cam->secondary_idx < 0) return;
+
+    const PlayerSlot *p1 = &players[cam->primary_idx];
+    const PlayerSlot *p2 = &players[cam->secondary_idx];
+
+    const float full_w = 188.0f;
+    const float full_h = 112.0f;
+    const float w = full_w * cam->split_blend;
+    const float h = full_h * cam->split_blend;
+
+    const float merged_x = SCREEN_W - 24.0f;
+    const float merged_y = 92.0f;
+    const float open_x = SCREEN_W - full_w - 16.0f;
+    const float open_y = 88.0f;
+
+    const float x = merged_x + (open_x - merged_x) * cam->split_blend;
+    const float y = merged_y + (open_y - merged_y) * cam->split_blend;
+
+    const unsigned char alpha_byte = (unsigned char)(clampf(cam->split_blend, 0.0f, 1.0f) * 220.0f);
+    const unsigned int border_color = (p2->color & 0xFFFFFF00u) | alpha_byte;
+    const unsigned int fill_color = 0x10141C00u | (unsigned char)(alpha_byte * 0.75f);
+
+    GRRLIB_Rectangle(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, border_color, true);
+    GRRLIB_Rectangle(x, y, w, h, fill_color, true);
+
+    if (w > 24.0f && h > 24.0f) {
+        const float rel_x = clampf((p2->x - p1->x) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
+        const float rel_y = clampf((p2->y - p1->y) / (CAMERA_SPLIT_DIST_PX * 1.5f), -0.45f, 0.45f);
+        const float cx = x + w * 0.5f;
+        const float cy = y + h * 0.5f;
+
+        GRRLIB_Rectangle(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, p1->color, true);
+        GRRLIB_Rectangle(cx + rel_x * w - 4.0f, cy + rel_y * h - 4.0f,
+                         8.0f, 8.0f, p2->color, true);
+        draw_text("P2 PIP", x + 6.0f, y + 6.0f, 1, 0xFFFFFFFF);
+    }
 }
 
 static float point_segment_distance(float px, float py, const CapsuleCollider *capsule) {
@@ -577,10 +703,25 @@ int main(int argc, char **argv) {
     float player_facing_y = 0.0f;
     int last_phase = -1;
 
+    PlayerSlot players[MAX_PLAYERS] = {
+        {WPAD_CHAN_0, true, 320.0f, 390.0f, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {100.0f, 100.0f, 20.0f, 0, 0, 0}},
+    };
+    MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
+
     while (SYS_MainLoop()) {
         WPAD_ScanPads();
         unsigned int buttons_down = WPAD_ButtonsDown(WPAD_CHAN_0);
         if (buttons_down & WPAD_BUTTON_HOME) break;
+
+#if !SMOKE_TEST
+        for (int i = 1; i < MAX_PLAYERS; ++i) {
+            uint32_t pad_type = 0;
+            players[i].active = (WPAD_Probe(players[i].chan, &pad_type) != WPAD_ERR_NO_CONTROLLER);
+        }
+#endif
 
         const unsigned int phase_frames = SMOKE_TEST ? 180 : 900;
         const int phase = (frame / phase_frames) % 4;
@@ -703,8 +844,55 @@ int main(int argc, char **argv) {
 #endif
         if (moving) survival.stamina = clampf(survival.stamina - 0.025f, 0.0f, 100.0f);
         else survival.stamina = clampf(survival.stamina + 0.012f, 0.0f, 100.0f);
-        camera_game_x = player_x;
-        camera_game_y = player_y;
+
+        players[0].x = player_x;
+        players[0].y = player_y;
+        players[0].target_x = target_x;
+        players[0].target_y = target_y;
+        players[0].facing_x = player_facing_x;
+        players[0].facing_y = player_facing_y;
+        players[0].pointer_x = pointer_x;
+        players[0].pointer_y = pointer_y;
+        players[0].pointer_valid = pointer_valid;
+        players[0].survival = survival;
+
+#if !SMOKE_TEST
+        for (int i = 1; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
+            unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
+            ir_t p_ir;
+            WPAD_IR(players[i].chan, &p_ir);
+            players[i].pointer_valid = p_ir.valid;
+            if (p_ir.valid) {
+                players[i].pointer_x = p_ir.x;
+                players[i].pointer_y = p_ir.y;
+                if (p_down & WPAD_BUTTON_A) {
+                    const float dx = p_ir.x - SCREEN_W * 0.5f;
+                    const float dy = p_ir.y - 300.0f;
+                    players[i].target_x = camera_game_x + dx * cosf(camera_yaw_rad) + dy * sinf(camera_yaw_rad);
+                    players[i].target_y = camera_game_y - dx * sinf(camera_yaw_rad) + dy * cosf(camera_yaw_rad);
+                }
+            }
+            const float old_px = players[i].x;
+            const float old_py = players[i].y;
+            const bool p_moving = move_toward(&players[i].x, &players[i].y,
+                                              players[i].target_x, players[i].target_y,
+                                              players[i].survival.stamina > 0.0f ? 2.5f : 1.0f);
+            const CapsuleCollider p_col = make_capsule(
+                players[i].x, players[i].y, players[i].facing_x, players[i].facing_y, 7, 9);
+            if (fixed_collision(&p_col, trees, 3, rabbits, 2, &wolf, &big_wolf)
+                || procedural_collision(&p_col, players[i].x, players[i].y, frame)) {
+                players[i].x = old_px;
+                players[i].y = old_py;
+            }
+            if (p_moving) players[i].survival.stamina = clampf(players[i].survival.stamina - 0.025f, 0.0f, 100.0f);
+            else players[i].survival.stamina = clampf(players[i].survival.stamina + 0.012f, 0.0f, 100.0f);
+        }
+#endif
+
+        update_multiplayer_camera(players, &mp_cam);
+        camera_game_x = mp_cam.mid_x + (players[mp_cam.primary_idx].x - mp_cam.mid_x) * (mp_cam.split_blend * 0.5f);
+        camera_game_y = mp_cam.mid_y + (players[mp_cam.primary_idx].y - mp_cam.mid_y) * (mp_cam.split_blend * 0.5f);
 
         survival.fire_fuel = clampf(survival.fire_fuel - 0.004f, 0.0f, 100.0f);
         if (survival.fire_fuel > 0.0f &&
@@ -764,9 +952,15 @@ int main(int argc, char **argv) {
                      dropped_items[i].type == 0 ? 0x75401FFF : 0xE88A9AFF);
         }
         draw_capsule(player_x, player_y, 0x00FFFFFF);
+        for (int i = 1; i < MAX_PLAYERS; ++i) {
+            if (players[i].active) {
+                draw_capsule(players[i].x, players[i].y, players[i].color);
+            }
+        }
 
         GRRLIB_2dMode();
         if (pointer_valid) draw_pointer(pointer_x, pointer_y);
+        draw_pip_overlay(players, &mp_cam);
         draw_text("ENDLESS NIGHTS", 12, 12, 2, 0xFFFFFFFF);
         draw_bar(12, 40, 120, survival.health, 0xE43B44FF);
         draw_bar(12, 53, 120, survival.stamina, 0xE6CC38FF);
