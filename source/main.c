@@ -169,6 +169,8 @@ typedef struct {
     float torch_fuel;
     bool has_spear;
     bool has_compass;
+    bool aiming_throw;
+    int throw_charge_frames;
 } Survival;
 
 typedef struct {
@@ -1150,6 +1152,27 @@ static void draw_skyrim_compass(float yaw_rad, bool has_compass) {
     }
 }
 
+static void draw_ballistic_arc(const PlayerSlot *player, float yaw_rad) {
+    if (!player->active || !player->survival.aiming_throw) return;
+    const float dist = clampf(distance_between(player->x, player->y, player->target_x, player->target_y), 32.0f, 185.0f);
+    const float dx = player->facing_x * dist;
+    const float dy = player->facing_y * dist;
+    const float yaw = yaw_rad;
+    const float sx0 = SCREEN_W * 0.5f + (player->x - camera_game_x) * cosf(yaw) - (player->y - camera_game_y) * sinf(yaw);
+    const float sy0 = 300.0f + (player->x - camera_game_x) * sinf(yaw) + (player->y - camera_game_y) * cosf(yaw);
+    const float sx1 = sx0 + dx * 0.45f;
+    const float sy1 = sy0 + dy * 0.45f;
+
+    for (int s = 1; s <= 10; ++s) {
+        const float u = (float)s / 10.0f;
+        const float px = sx0 + (sx1 - sx0) * u;
+        const float arc_lift = 4.0f * u * (1.0f - u) * 34.0f;
+        const float py = sy0 + (sy1 - sy0) * u - arc_lift;
+        const unsigned char alpha = (unsigned char)(110 + (s * 12));
+        GRRLIB_Rectangle(px - 2.5f, py - 2.5f, 5.0f, 5.0f, 0x7CE8FF00u | alpha, true);
+    }
+}
+
 static void draw_hotbar(const Survival *survival, float center_x, float y) {
     static const unsigned int slot_colors[INV_SLOT_COUNT] = {
         0x75401FFF, // 0: wood (brown)
@@ -1322,7 +1345,7 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (!survival->has_spear && survival->wood >= 3) {
             survival->wood -= 3;
             survival->has_spear = true;
-            audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
+            audio_trigger_sfx_varied(audio, AUDIO_SFX_CRAFT, frame ^ 0xC0A1u, true);
             char craft_msg[64];
             snprintf(craft_msg, sizeof(craft_msg), "%s crafts spear!", player_name(player_idx));
             push_event_log(0xC0C6CEFF, craft_msg);
@@ -1331,7 +1354,7 @@ static void __attribute__((unused)) interact(int player_idx, uint32_t player_col
         if (!survival->has_compass && survival->scrap >= 2) {
             survival->scrap -= 2;
             survival->has_compass = true;
-            audio_trigger_sfx(audio, AUDIO_SFX_KNOCK);
+            audio_trigger_sfx_varied(audio, AUDIO_SFX_CRAFT, frame ^ 0xC0A2u, true);
             char craft_msg[64];
             snprintf(craft_msg, sizeof(craft_msg), "%s crafts compass!", player_name(player_idx));
             push_event_log(0xFFD34EFF, craft_msg);
@@ -1761,7 +1784,7 @@ int main(int argc, char **argv) {
     int day_count = 1;
     float communal_fire_fuel = 20.0f;
     FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
-    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false};
+    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0};
     Entity trees[3] = {
         {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,roll_die(6, 11u)},
         {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,roll_die(6, 22u)},
@@ -1775,12 +1798,13 @@ int main(int argc, char **argv) {
     Entity big_wolf = {45,260,0,0,0.75f,true,false,45,260,0,0,0,0,0,0,roll_die(6, 404u) + roll_die(6, 405u)};
     DroppedItem dropped_items[DROP_ITEM_CAPACITY] = {{0}};
     int last_phase = -1;
+    WeatherState weather = WEATHER_CLEAR;
 
     PlayerSlot players[MAX_PLAYERS] = {
         {WPAD_CHAN_0, true, false, 0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
-        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
-        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false}},
+        {WPAD_CHAN_1, false, false, 0, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
+        {WPAD_CHAN_2, false, false, 0, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
+        {WPAD_CHAN_3, false, false, 0, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, false, false, 0}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 0, -1, SCREEN_W, 320.0f, 390.0f, 0.0f};
     TelemetryState telemetry = {0};
@@ -1891,6 +1915,28 @@ int main(int argc, char **argv) {
             else if (phase == 1) audio_trigger_sfx(&audio, AUDIO_SFX_BIRD2);
             else if (phase == 2) audio_trigger_sfx(&audio, AUDIO_SFX_CRICKET);
             else if (phase == 3) audio_trigger_sfx(&audio, AUDIO_SFX_HOWL);
+
+            uint32_t w_seed = frame ^ (uint32_t)(day_count * 7919u + phase * 3571u);
+            WeatherState next_weather = weather;
+            if (weather != WEATHER_CLEAR) {
+                /* 1-in-3 chance to persist once active */
+                if ((roll_die(3, w_seed ^ 0x11u) != 1)) {
+                    next_weather = WEATHER_CLEAR;
+                }
+            } else {
+                /* 1-in-6 chance to spawn per phase */
+                if (roll_die(6, w_seed ^ 0x22u) == 1) {
+                    const int pick = roll_die(3, w_seed ^ 0x33u);
+                    next_weather = (pick == 1) ? WEATHER_RAIN : ((pick == 2) ? WEATHER_SNOW : WEATHER_HEAVY_WIND);
+                }
+            }
+            if (next_weather != weather) {
+                weather = next_weather;
+                if (weather == WEATHER_RAIN) push_event_log(0x5DA9FFFF, "It starts to rain.");
+                else if (weather == WEATHER_SNOW) push_event_log(0xDCEBFFFF, "Snow begins to fall.");
+                else if (weather == WEATHER_HEAVY_WIND) push_event_log(0xC6D2DCFF, "Heavy wind blows.");
+                else push_event_log(0xA8E6B8FF, "Weather clears.");
+            }
         }
 
 #if SMOKE_TEST
@@ -1934,6 +1980,8 @@ int main(int argc, char **argv) {
             if (!players[i].active) continue;
             update_motion_plus_targeting(&players[i], 1.0f / 60.0f);
             unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
+            unsigned int p_held = WPAD_ButtonsHeld(players[i].chan);
+            unsigned int p_up = WPAD_ButtonsUp(players[i].chan);
             ir_t p_ir;
             WPAD_IR(players[i].chan, &p_ir);
             players[i].pointer_valid = p_ir.valid;
@@ -1998,6 +2046,26 @@ int main(int argc, char **argv) {
                 players[i].survival.torch_lit = slot_view.torch_lit;
                 players[i].survival.torch_fuel = slot_view.torch_fuel;
                 communal_fire_fuel = slot_view.fire_fuel;
+            }
+            if (p_held & WPAD_BUTTON_B) {
+                players[i].survival.throw_charge_frames++;
+                if (players[i].survival.throw_charge_frames >= 10 && players[i].survival.selected == 2) {
+                    players[i].survival.aiming_throw = true;
+                }
+            }
+            if (p_up & WPAD_BUTTON_B) {
+                if (players[i].survival.aiming_throw) {
+                    const float tx = clampf(players[i].x + players[i].facing_x * 130.0f, 15.0f, SCREEN_W - 15.0f);
+                    const float ty = clampf(players[i].y + players[i].facing_y * 130.0f, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+                    spawn_dropped_item(dropped_items, tx, ty, 2, frame ^ (uint32_t)(i * 997u));
+                    players[i].survival.has_spear = false;
+                    audio_trigger_sfx_varied(audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
+                    audio_trigger_remote_slice_sfx(players[i].chan, frame);
+                    players[i].survival.aiming_throw = false;
+                    players[i].survival.throw_charge_frames = 0;
+                    continue;
+                }
+                players[i].survival.throw_charge_frames = 0;
             }
             if (p_down & WPAD_BUTTON_B) {
                 CapsuleCollider pickup_capsule = make_capsule(
@@ -2068,6 +2136,8 @@ int main(int argc, char **argv) {
 #endif
 
         audio_tick(&audio, AUDIO_SAMPLE_RATE / 60u);
+        audio_set_ambient(&audio, weather, communal_fire_fuel,
+                          distance_between(players[0].x, players[0].y, FIRE_X, FIRE_Y));
 
         const float dt = 1.0f / 60.0f;
         bool any_torch_lit = false;
@@ -2331,6 +2401,7 @@ int main(int argc, char **argv) {
             GRRLIB_Rectangle(0.0f, 238.5f, SCREEN_W, 3.0f, 0xFFD34EFF, true);
         }
         for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (players[i].active) draw_ballistic_arc(&players[i], camera_yaw_rad);
             if (players[i].active && players[i].pointer_valid) {
                 draw_pointer(players[i].pointer_x, players[i].pointer_y);
             }
