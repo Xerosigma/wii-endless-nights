@@ -109,7 +109,13 @@ jobs:
               > dolphin.log 2>&1 &
             dolphin_pid=$!
             sleep 1
-            echo "DIAG display=${DISPLAY:-unset} pulse=${PULSE_SERVER:-unset}"
+            echo "DIAG display=${DISPLAY:-unset} pulse=${PULSE_SERVER:-unset} xdg=${XDG_RUNTIME_DIR:-unset} home=${HOME:-unset}"
+            echo "DIAG user=$(id)"
+            flatpak --version 2>&1 || echo "DIAG no flatpak"
+            flatpak list --system 2>&1 | head -5 || true
+            ls -la /run/user 2>&1 || echo "DIAG no /run/user"
+            ls -la /var/run/dbus 2>&1 || echo "DIAG no /var/run/dbus"
+            timeout 20 flatpak run --verbose --command=sh org.DolphinEmu.dolphin-emu -c 'echo DIAG inside-sandbox-ok' 2>&1 | tail -30 || echo "DIAG sandbox probe failed"
             ls -la /tmp/.X11-unix 2>&1 || echo "DIAG no /tmp/.X11-unix"
             sleep 4
             if kill -0 "$dolphin_pid" 2>/dev/null; then echo "DIAG dolphin alive after 5s"; else echo "DIAG dolphin exited"; cat "$GITHUB_WORKSPACE/dolphin.log"; exit 1; fi
