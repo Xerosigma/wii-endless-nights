@@ -28,12 +28,14 @@ jobs:
             /opt/devkitpro/portlibs/wii/include/grrlib.h
             /opt/devkitpro/portlibs/wii/include/grrlib
             /opt/devkitpro/portlibs/wii/lib/libgrrlib.a
-          key: grrlib-${{ runner.os }}-devkitppc-v2
+            /opt/devkitpro/portlibs/wii/lib/libpngu.a
+          key: grrlib-${{ runner.os }}-devkitppc-v3
 
       - name: Install GRRLIB
         run: |
           if [ ! -s /opt/devkitpro/portlibs/wii/lib/libgrrlib.a ] || \
-             [ ! -s /opt/devkitpro/portlibs/wii/include/grrlib/GRRLIB__lib.h ]; then
+             [ ! -s /opt/devkitpro/portlibs/wii/include/grrlib/GRRLIB__lib.h ] || \
+             [ ! -s /opt/devkitpro/portlibs/wii/lib/libpngu.a ]; then
             git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
             make -C /tmp/GRRLIB/GRRLIB clean all install
           fi
