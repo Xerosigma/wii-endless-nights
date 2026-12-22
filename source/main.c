@@ -73,6 +73,7 @@ static void __attribute__((unused)) tick_event_log(void) {
 }
 
 static void draw_text(const char *text, float x, float y, float scale, unsigned int color);
+static void draw_hotbar_slot_badge(const Survival *survival, int slot_index, float x, float y);
 
 static void draw_event_log(float x, float y) {
     int visible = 0;
@@ -1284,19 +1285,36 @@ static void draw_compact_bar(float x, float y, float width, float value,
                      3.0f, color, true);
 }
 
-static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
-                                  float x, float y, float width,
-                                  float communal_fire_fuel) {
+static void draw_hotbar_slot_badge(const Survival *survival, int slot_index, float x, float y) {
     static const unsigned int slot_colors[INV_SLOT_COUNT] = {
-        0x75401FFF, 0xE88A9AFF, 0xC0C6CEFF, 0x7B46C8FF
+        0x75401FFF, // 0: wood (brown)
+        0xE88A9AFF, // 1: meat (pink)
+        0xC0C6CEFF, // 2: axe/spear (silver)
+        0x7B46C8FF  // 3: bag/compass (purple)
     };
-    const Survival *survival = &player->survival;
     const int counts[INV_SLOT_COUNT] = {
         survival->wood,
         survival->meat,
         survival->has_spear ? survival->spear_durability : 1,
         survival->bag_bonus + (survival->torch_lit ? 1 : 0) + (survival->has_compass ? 1 : 0)
     };
+
+    if (survival->selected == slot_index) {
+        GRRLIB_Rectangle(x - 1.0f, y - 1.0f, 29.0f, 20.0f, 0xFFD34EFF, true);
+    }
+    GRRLIB_Rectangle(x, y, 27.0f, 18.0f, slot_colors[slot_index], true);
+    char label[8];
+    if (slot_index == 0) snprintf(label, sizeof(label), "W%d", counts[slot_index]);
+    else if (slot_index == 1) snprintf(label, sizeof(label), "M%d", counts[slot_index]);
+    else if (slot_index == 2) snprintf(label, sizeof(label), survival->has_spear ? "SP" : "AX");
+    else snprintf(label, sizeof(label), survival->has_compass ? "CP" : (survival->torch_lit ? "TR" : "BG"));
+    draw_text(label, x + 3.0f, y + 5.0f, 1.0f, 0xFFFFFFFF);
+}
+
+static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
+                                  float x, float y, float width,
+                                  float communal_fire_fuel) {
+    const Survival *survival = &player->survival;
     const unsigned int border = player->active ? player->color : 0x666A72FF;
     const float height = 66.0f;
 
@@ -1311,22 +1329,10 @@ static void draw_player_hud_panel(const PlayerSlot *player, int player_index,
     draw_text(player_label, x + 5.0f, y + 7.0f, 1.0f, border);
 
     const float slot_w = 27.0f;
-    const float slot_h = 18.0f;
     const float gap = 3.0f;
     const float start_x = x + 31.0f;
     for (int i = 0; i < INV_SLOT_COUNT; ++i) {
-        const float sx = start_x + (float)i * (slot_w + gap);
-        if (survival->selected == i) {
-            GRRLIB_Rectangle(sx - 1.0f, y + 4.0f, slot_w + 2.0f, slot_h + 2.0f,
-                             0xFFD34EFF, true);
-        }
-        GRRLIB_Rectangle(sx, y + 5.0f, slot_w, slot_h, slot_colors[i], true);
-        char label[8];
-        if (i == 0) snprintf(label, sizeof(label), "W%d", counts[i]);
-        else if (i == 1) snprintf(label, sizeof(label), "M%d", counts[i]);
-        else if (i == 2) snprintf(label, sizeof(label), survival->has_spear ? "SP" : "AX");
-        else snprintf(label, sizeof(label), survival->has_compass ? "CP" : (survival->torch_lit ? "TR" : "BG"));
-        draw_text(label, sx + 3.0f, y + 10.0f, 1.0f, 0xFFFFFFFF);
+        draw_hotbar_slot_badge(survival, i, start_x + (float)i * (slot_w + gap), y + 5.0f);
     }
 
     const float bar_x = x + 6.0f;
