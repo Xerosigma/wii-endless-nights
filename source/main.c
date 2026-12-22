@@ -1813,7 +1813,7 @@ int main(int argc, char **argv) {
     int day_count = 1;
     float communal_fire_fuel = 20.0f;
     FireAnimState fire_anim = {0.4f, 16.0f, 0.8f, 0.8f, 0.35f, 1};
-    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 0, false, 0.0f, false, 0, false, false, false, 0};
+    Survival survival = {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, 2, false, 0.0f, true, 6, false, false, 0};
     Entity trees[3] = {
         {105,330,0,0,1.5f,true,true,105,330,0,0,0,0,0,0,roll_die(6, 11u)},
         {515,315,0,0,1.5f,true,true,515,315,0,0,0,0,0,0,roll_die(6, 22u)},
@@ -1977,14 +1977,46 @@ int main(int argc, char **argv) {
         players[0].pointer_x = 530.0f;
         players[0].pointer_y = 300.0f;
         if (frame == 0) {
+            players[0].survival.has_spear = true;
+            players[0].survival.spear_durability = 6;
+            players[0].survival.selected = 2;
+            players[0].survival.aiming_throw = true;
+            players[0].survival.throw_charge_frames = 12;
             players[0].target_x = rabbits[0].x;
             players[0].target_y = rabbits[0].y;
             players[1].target_x = clampf(players[1].x + 260.0f, 30.0f, SCREEN_W - 30.0f);
             players[1].target_y = clampf(players[1].y - 120.0f, GROUND_TOP + 30.0f, SCREEN_H - 30.0f);
         }
+        if (frame < 55u) {
+            const float fdx = rabbits[0].x - players[0].x;
+            const float fdy = rabbits[0].y - players[0].y;
+            const float flen = sqrtf(fdx * fdx + fdy * fdy);
+            if (flen > 1.0f) {
+                players[0].facing_x = fdx / flen;
+                players[0].facing_y = fdy / flen;
+            }
+            const float clamped_dist = clampf(flen, 32.0f, 185.0f);
+            players[0].target_x = players[0].x + players[0].facing_x * clamped_dist;
+            players[0].target_y = players[0].y + players[0].facing_y * clamped_dist;
+        } else if (frame == 55u && players[0].survival.aiming_throw) {
+            const float aim_dist = clampf(
+                distance_between(players[0].x, players[0].y, players[0].target_x, players[0].target_y),
+                48.0f, 185.0f);
+            const float tx = clampf(players[0].x + players[0].facing_x * aim_dist, 15.0f, SCREEN_W - 15.0f);
+            const float ty = clampf(players[0].y + players[0].facing_y * aim_dist, GROUND_TOP + 15.0f, SCREEN_H - 15.0f);
+            int dur = players[0].survival.spear_durability;
+            if (roll_die(6, frame ^ 0xE22u) != 1) dur -= 1;
+            spawn_dropped_item_dur(dropped_items, tx, ty, 3, dur, frame);
+            players[0].survival.has_spear = false;
+            players[0].survival.spear_durability = 0;
+            players[0].survival.aiming_throw = false;
+            players[0].survival.throw_charge_frames = 0;
+            players[0].target_x = trees[0].x;
+            players[0].target_y = trees[0].y;
+            audio_trigger_sfx_varied(&audio, AUDIO_SFX_SLASH, frame ^ 0x777u, true);
+            push_event_log(players[0].color, "Player one throws spear.");
+        }
         if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
-            interact(0, players[0].color, players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
-                     &wolf, &big_wolf, dropped_items, &players[0].survival, &audio, frame);
             interact(1, players[1].color, players[1].x, players[1].y, players[1].z, trees, 3, rabbits, 2,
                      &wolf, &big_wolf, dropped_items, &players[1].survival, &audio, frame);
         }
