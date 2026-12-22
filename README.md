@@ -208,6 +208,11 @@ Dolphin can run the compiled `boot.dol` for quick testing. It can emulate Wii Re
 | Build/package | Homebrew Channel needs `apps/YourGame/boot.dol` and supporting files | CI records `boot.dol` size and validates the release folder; boot every release candidate on hardware. |
 | Compatibility | Dolphin is not proof of real-Wii behavior | Use Dolphin for every change and a physical Wii for milestone/release smoke tests. |
 
+## Nice to Have
+
+- Held `+` / `-` camera rotation for continuous yaw turning alongside step taps.
+- Procedural chunk entity interaction (harvesting, hunting, and fire/drop state tied to chunk hashes).
+
 Start with one debug overlay showing FPS, worst frame time, free memory, loaded-asset bytes, and pointer validity.
 
 Do not commit ROMs, BIOS files, copyrighted game assets, or proprietary SDK files.
