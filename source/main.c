@@ -188,6 +188,16 @@ typedef struct {
 } MultiplayerCameraState;
 
 typedef struct {
+    float worst_frame_ms;
+    unsigned int over_16ms_frames;
+    unsigned int over_33ms_frames;
+    int drawn_chunks;
+    int drawn_prims;
+    unsigned int ir_valid_mask;
+    unsigned int mp_active_mask;
+} TelemetryState;
+
+typedef struct {
     float intensity;
     float radius;
     float flicker_target;
@@ -837,7 +847,7 @@ static void draw_cliff_skirt(float x0, float z0, float x1, float z1,
 
 static void draw_procedural_chunks(float player_x, float player_y,
                                    unsigned int frame, unsigned int ground_color,
-                                   unsigned int fog_color) {
+                                   unsigned int fog_color, TelemetryState *telemetry) {
     const int center_x = (int)floorf(player_x / CHUNK_SIZE);
     const int center_y = (int)floorf(player_y / CHUNK_SIZE);
     static const unsigned int cliff_browns[3] = {0x6E472BFF, 0x5A3821FF, 0x472C19FF};
@@ -845,6 +855,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
 
     for (int cy = center_y - CHUNK_RADIUS; cy <= center_y + CHUNK_RADIUS; ++cy) {
         for (int cx = center_x - CHUNK_RADIUS; cx <= center_x + CHUNK_RADIUS; ++cx) {
+            if (telemetry) telemetry->drawn_chunks++;
             const float origin_x = (float)cx * CHUNK_SIZE;
             const float origin_y = (float)cy * CHUNK_SIZE;
             const float base_z = chunk_base_z(cx, cy);
@@ -855,6 +866,7 @@ static void draw_procedural_chunks(float player_x, float player_y,
             draw_box(origin_x + CHUNK_SIZE * 0.5f, origin_y + CHUNK_SIZE * 0.5f,
                      base_z - 0.35f, chunk_world_scale + 0.02f, 0.5f, chunk_world_scale + 0.02f,
                      modulate_color_with_fog(ground_color, fog_color, fog_t));
+            if (telemetry) telemetry->drawn_prims++;
 
             const float x0 = world_x(origin_x);
             const float x1 = world_x(origin_x + CHUNK_SIZE);
@@ -973,26 +985,35 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
 static void draw_debug_hud(unsigned int frame, float frame_ms, float fps,
                            const PlayerSlot players[MAX_PLAYERS],
                            const MultiplayerCameraState *mp_cam,
+                           const TelemetryState *telemetry,
                            float communal_fire_fuel) {
     const int center_x = (int)floorf(players[mp_cam->primary_idx].x / CHUNK_SIZE);
     const int center_y = (int)floorf(players[mp_cam->primary_idx].y / CHUNK_SIZE);
-    const int loaded_chunks = (CHUNK_RADIUS * 2 + 1) * (CHUNK_RADIUS * 2 + 1);
-    const struct lwiperf_state *iperf = NULL;
-    (void)iperf;
+    const int loaded_chunks = telemetry ? telemetry->drawn_chunks : (CHUNK_RADIUS * 2 + 1) * (CHUNK_RADIUS * 2 + 1);
+    const int prims = telemetry ? telemetry->drawn_prims : 0;
+    const float worst_ms = telemetry ? telemetry->worst_frame_ms : frame_ms;
+    const unsigned int over_16 = telemetry ? telemetry->over_16ms_frames : 0u;
+    const unsigned int over_33 = telemetry ? telemetry->over_33ms_frames : 0u;
+    const unsigned int ir_mask = telemetry ? telemetry->ir_valid_mask : 0u;
+    const unsigned int mp_mask = telemetry ? telemetry->mp_active_mask : 0u;
     const uint64_t now_ticks = gettime();
     const uint32_t ms_tick = ticks_to_millisecs(now_ticks);
 
-    char line1[40], line2[40], line3[40], line4[40];
-    snprintf(line1, sizeof(line1), "FPS %d %dMS", (int)(fps + 0.5f), (int)(frame_ms + 0.5f));
-    snprintf(line2, sizeof(line2), "CHK %d (%d,%d)", loaded_chunks, center_x, center_y);
-    snprintf(line3, sizeof(line3), "PLY %d SPL %d", mp_cam->active_count, mp_cam->split_blend > 0.25f ? 1 : 0);
-    snprintf(line4, sizeof(line4), "F%u T%u", frame % 10000u, (communal_fire_fuel > 0.0f ? 1u : 0u) * 1000u + (ms_tick % 1000u));
+    char line1[48], line2[48], line3[48], line4[48], line5[48], line6[48];
+    snprintf(line1, sizeof(line1), "FPS %d %dMS W%d", (int)(fps + 0.5f), (int)(frame_ms + 0.5f), (int)(worst_ms + 0.5f));
+    snprintf(line2, sizeof(line2), "OVR 16:%u 33:%u", over_16, over_33);
+    snprintf(line3, sizeof(line3), "CHK %d P%d (%d,%d)", loaded_chunks, prims, center_x, center_y);
+    snprintf(line4, sizeof(line4), "PLY %d SPL %d", mp_cam->active_count, mp_cam->split_blend > 0.25f ? 1 : 0);
+    snprintf(line5, sizeof(line5), "IR %X MP %X", ir_mask, mp_mask);
+    snprintf(line6, sizeof(line6), "F%u T%u", frame % 10000u, (communal_fire_fuel > 0.0f ? 1u : 0u) * 1000u + (ms_tick % 1000u));
 
-    GRRLIB_Rectangle(474.0f, 8.0f, 158.0f, 46.0f, 0x0C1018B8, true);
-    draw_text(line1, 480.0f, 12.0f, 1, 0x7CFF9EFF);
-    draw_text(line2, 480.0f, 22.0f, 1, 0xFFFFFFFF);
-    draw_text(line3, 480.0f, 32.0f, 1, 0xFFD34EFF);
-    draw_text(line4, 480.0f, 42.0f, 1, 0xA8C6FFFF);
+    GRRLIB_Rectangle(466.0f, 8.0f, 166.0f, 66.0f, 0x0C1018B8, true);
+    draw_text(line1, 472.0f, 12.0f, 1, 0x7CFF9EFF);
+    draw_text(line2, 472.0f, 22.0f, 1, over_16 > 0u ? 0xFF7A66FF : 0xA8E6B8FF);
+    draw_text(line3, 472.0f, 32.0f, 1, 0xFFFFFFFF);
+    draw_text(line4, 472.0f, 42.0f, 1, 0xFFD34EFF);
+    draw_text(line5, 472.0f, 52.0f, 1, 0xA8C6FFFF);
+    draw_text(line6, 472.0f, 62.0f, 1, 0xA8C6FFFF);
 }
 
 static bool detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngineState *audio) {
@@ -1417,6 +1438,7 @@ int main(int argc, char **argv) {
         {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
+    TelemetryState telemetry = {0};
 
     uint64_t last_ticks = gettime();
     float smoothed_frame_ms = 16.67f;
@@ -1426,6 +1448,15 @@ int main(int argc, char **argv) {
         const float frame_ms = clampf((float)ticks_to_millisecs(now_ticks - last_ticks), 1.0f, 200.0f);
         last_ticks = now_ticks;
         smoothed_frame_ms = lerpf(smoothed_frame_ms, frame_ms, 0.15f);
+        if (frame > 0u && frame_ms > telemetry.worst_frame_ms) {
+            telemetry.worst_frame_ms = frame_ms;
+        }
+        if (frame > 0u && frame_ms > 16.67f) telemetry.over_16ms_frames++;
+        if (frame > 0u && frame_ms > 33.33f) telemetry.over_33ms_frames++;
+        telemetry.drawn_chunks = 0;
+        telemetry.drawn_prims = 0;
+        telemetry.ir_valid_mask = 0u;
+        telemetry.mp_active_mask = 0u;
         const float fps = 1000.0f / smoothed_frame_ms;
 
         WPAD_ScanPads();
@@ -1705,8 +1736,14 @@ int main(int argc, char **argv) {
                             fire_anim.intensity,
                             fire_anim.tier == 2 ? 0xFF8C32FF : 0xFF621CFF);
 
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            if (!players[i].active) continue;
+            if (players[i].pointer_valid) telemetry.ir_valid_mask |= (1u << i);
+            if (players[i].motion_plus_active) telemetry.mp_active_mask |= (1u << i);
+        }
+
         draw_procedural_chunks(players[mp_cam.primary_idx].x, players[mp_cam.primary_idx].y,
-                               frame, grounds[phase], sky);
+                               frame, grounds[phase], sky, &telemetry);
 
         draw_protection_ring(FIRE_X, FIRE_Y, communal_fire_fuel, &fire_anim, frame);
         for (int i = 0; i < MAX_PLAYERS; ++i) {
@@ -1762,7 +1799,7 @@ int main(int argc, char **argv) {
         }
 
         // Top-right performance / debug metrics
-        draw_debug_hud(frame, smoothed_frame_ms, fps, players, &mp_cam, communal_fire_fuel);
+        draw_debug_hud(frame, smoothed_frame_ms, fps, players, &mp_cam, &telemetry, communal_fire_fuel);
 
         // Bottom-left campfire fuel bar (moved from top-left)
         draw_text("FIRE", 12, 439, 1, 0xFF9A3CFF);
