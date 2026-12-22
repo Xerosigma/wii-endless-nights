@@ -18,9 +18,22 @@
 #define CHUNK_SIZE 224.0f
 #define CHUNK_RADIUS 2
 
+#define CAMERA_YAW_STEP_RAD (45.0f * 0.0174532925f)
+#define CAMERA_YAW_SMOOTH_RATE 10.0f
+#define PI_F 3.14159265f
+#define TWO_PI_F 6.28318530f
+
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
 static int camera_yaw_step = 1;
+static float camera_target_yaw_rad = 45.0f * 0.0174532925f;
+static float camera_yaw_rad = 45.0f * 0.0174532925f;
+
+static float wrap_angle_rad(float angle) {
+    while (angle > PI_F) angle -= TWO_PI_F;
+    while (angle < -PI_F) angle += TWO_PI_F;
+    return angle;
+}
 
 typedef struct {
     float x;
@@ -513,6 +526,7 @@ int main(int argc, char **argv) {
             target_y = player_y;
         }
         camera_yaw_step = (int)((frame / 105u) % 8u);
+        camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
 #else
         ir_t ir;
         WPAD_IR(WPAD_CHAN_0, &ir);
@@ -523,16 +537,18 @@ int main(int argc, char **argv) {
             if (buttons_down & WPAD_BUTTON_A) {
                 const float pointer_dx = pointer_x - SCREEN_W * 0.5f;
                 const float pointer_dy = pointer_y - 300.0f;
-                const float yaw = (float)camera_yaw_step * 45.0f * 0.0174532925f;
+                const float yaw = camera_yaw_rad;
                 target_x = camera_game_x + pointer_dx * cosf(yaw) + pointer_dy * sinf(yaw);
                 target_y = camera_game_y - pointer_dx * sinf(yaw) + pointer_dy * cosf(yaw);
             }
         }
         if (buttons_down & WPAD_BUTTON_PLUS) {
             camera_yaw_step = (camera_yaw_step + 1) & 7;
+            camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
         }
         if (buttons_down & WPAD_BUTTON_MINUS) {
             camera_yaw_step = (camera_yaw_step + 7) & 7;
+            camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
         }
         if (buttons_down & (WPAD_BUTTON_1 | WPAD_BUTTON_2)) {
             survival.selected = 1 - survival.selected;
@@ -633,9 +649,12 @@ int main(int argc, char **argv) {
         GRRLIB_SetBackgroundColour((sky >> 24) & 255, (sky >> 16) & 255,
                                    (sky >> 8) & 255, 255);
 
-        const float camera_angle = (float)camera_yaw_step * 45.0f * 0.0174532925f;
-        GRRLIB_Camera3dSettings(cosf(camera_angle) * 17.0f, 11.5f,
-                                sinf(camera_angle) * 17.0f,
+        const float dt = 1.0f / 60.0f;
+        const float yaw_delta = wrap_angle_rad(camera_target_yaw_rad - camera_yaw_rad);
+        const float alpha = 1.0f - expf(-CAMERA_YAW_SMOOTH_RATE * dt);
+        camera_yaw_rad = wrap_angle_rad(camera_yaw_rad + yaw_delta * alpha);
+        GRRLIB_Camera3dSettings(cosf(camera_yaw_rad) * 17.0f, 11.5f,
+                                sinf(camera_yaw_rad) * 17.0f,
                                 0, 1, 0, 0, 0.5f, 0);
         GRRLIB_3dMode(0.1f, 100.0f, 42.0f, false, true);
         static const unsigned int ambient[4] = {
@@ -693,6 +712,7 @@ int main(int argc, char **argv) {
         ++frame;
     }
 
+    audio_shutdown(&audio);
     GRRLIB_Exit();
     return EXIT_SUCCESS;
 }
