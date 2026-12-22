@@ -1050,6 +1050,11 @@ static void draw_hotbar(const Survival *survival, float center_x, float y) {
         else if (i == 2) snprintf(label, sizeof(label), "AXE");
         else snprintf(label, sizeof(label), survival->torch_lit ? "TRC" : "BAG");
         draw_text(label, sx + 4.0f, y + 9.0f, 1, 0xFFFFFFFF);
+        if (i == 0 || i == 1) {
+            char count_str[8];
+            snprintf(count_str, sizeof(count_str), "%d", counts[i]);
+            draw_text(count_str, sx + slot_w - 11.0f, y + 9.0f, 1, 0xFFD34EFF);
+        }
     }
 }
 
@@ -1168,6 +1173,7 @@ static void __attribute__((unused)) interact(float px, float py, float pz, Entit
             && distance_between(px, py, rabbits[i].x, rabbits[i].y) < 45.0f) {
             if (rabbits[i].hp <= 0) rabbits[i].hp = roll_die(3, frame ^ (uint32_t)(i * 331u));
             rabbits[i].hp -= dmg;
+            rabbits[i].flee_timer = 180;
             audio_trigger_sfx(audio, AUDIO_SFX_BIRD1);
             if (rabbits[i].hp <= 0) {
                 rabbits[i].hp = 0;
@@ -1640,8 +1646,20 @@ int main(int argc, char **argv) {
         players[0].pointer_x = 530.0f;
         players[0].pointer_y = 300.0f;
         if (frame == 0) {
-            players[0].target_x = players[0].x + 10000.0f;
-            players[0].target_y = players[0].y;
+            players[0].target_x = rabbits[0].x;
+            players[0].target_y = rabbits[0].y;
+        }
+        if (frame >= 40u && frame < 120u && (frame % 22u) == 0u) {
+            interact(players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
+                     &wolf, &big_wolf, &players[0].survival, &audio, frame);
+        }
+        if (frame == 120u) {
+            players[0].target_x = trees[0].x;
+            players[0].target_y = trees[0].y;
+        }
+        if (frame >= 165u && frame < 320u && (frame % 18u) == 0u) {
+            interact(players[0].x, players[0].y, players[0].z, trees, 3, rabbits, 2,
+                     &wolf, &big_wolf, &players[0].survival, &audio, frame);
         }
         camera_yaw_step = (int)((frame / 105u) % 8u);
         camera_target_yaw_rad = (float)camera_yaw_step * CAMERA_YAW_STEP_RAD;
