@@ -29,9 +29,9 @@
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
 #define GRAVITY_Z 28.0f
-#define JUMP_VELOCITY_Z 9.5f
-#define MAX_AUTO_JUMP_DELTA_Z 1.25f
-#define STEP_TOLERANCE_Z 0.35f
+#define JUMP_VELOCITY_Z 7.5f
+#define MAX_AUTO_JUMP_DELTA_Z 0.65f
+#define STEP_TOLERANCE_Z 0.16f
 
 static float camera_game_x = 320.0f;
 static float camera_game_y = 350.0f;
@@ -255,14 +255,8 @@ static float hash_unit(int chunk_x, int chunk_y, uint32_t salt) {
 
 static float chunk_base_z(int cx, int cy) {
     if (cx == 1 && cy == 1) return 0.0f;
-    const int step = (int)(chunk_hash(cx, cy, 77u) % 5u) - 2;
-    return (float)step * 0.65f;
-}
-
-static float terrain_base_z_at(float x, float y) {
-    const int cx = (int)floorf(x / CHUNK_SIZE);
-    const int cy = (int)floorf(y / CHUNK_SIZE);
-    return chunk_base_z(cx, cy);
+    const int step = (int)(chunk_hash(cx, cy, 77u) % 3u) - 1;
+    return (float)step * 0.14f;
 }
 
 typedef struct {
@@ -279,19 +273,19 @@ typedef struct {
 static ChunkPoolSpec make_chunk_pool(int cx, int cy) {
     ChunkPoolSpec spec = {0};
     if (cx == 1 && cy == 1) return spec;
-    if ((chunk_hash(cx, cy, 91u) % 3u) != 0u) return spec;
+    if ((chunk_hash(cx, cy, 91u) % 2u) != 0u) return spec;
 
     const float ox = (float)cx * CHUNK_SIZE;
     const float oy = (float)cy * CHUNK_SIZE;
     spec.has_pool = true;
-    spec.a_cx = ox + 56.0f + hash_unit(cx, cy, 92u) * (CHUNK_SIZE - 112.0f);
-    spec.a_cy = oy + 56.0f + hash_unit(cx, cy, 93u) * (CHUNK_SIZE - 112.0f);
-    spec.a_half = 26.0f + hash_unit(cx, cy, 94u) * 18.0f;
+    spec.a_cx = ox + 84.0f + hash_unit(cx, cy, 92u) * (CHUNK_SIZE - 168.0f);
+    spec.a_cy = oy + 84.0f + hash_unit(cx, cy, 93u) * (CHUNK_SIZE - 168.0f);
+    spec.a_half = 54.0f + hash_unit(cx, cy, 94u) * 28.0f;
 
-    spec.b_cx = spec.a_cx + (hash_unit(cx, cy, 95u) * 2.0f - 1.0f) * (spec.a_half * 0.9f);
-    spec.b_cy = spec.a_cy + (hash_unit(cx, cy, 96u) * 2.0f - 1.0f) * (spec.a_half * 0.9f);
-    spec.b_half = 22.0f + hash_unit(cx, cy, 97u) * 18.0f;
-    spec.basin_depth = 0.55f;
+    spec.b_cx = spec.a_cx + (hash_unit(cx, cy, 95u) * 2.0f - 1.0f) * (spec.a_half * 0.85f);
+    spec.b_cy = spec.a_cy + (hash_unit(cx, cy, 96u) * 2.0f - 1.0f) * (spec.a_half * 0.85f);
+    spec.b_half = 46.0f + hash_unit(cx, cy, 97u) * 26.0f;
+    spec.basin_depth = 0.28f;
 
     spec.fish_count = 1 + (int)(chunk_hash(cx, cy, 98u) % 6u);
     for (int i = 0; i < spec.fish_count; ++i) {
@@ -311,6 +305,24 @@ static bool point_in_pool(const ChunkPoolSpec *pool, float x, float y) {
     const bool in_a = fabsf(x - pool->a_cx) <= pool->a_half && fabsf(y - pool->a_cy) <= pool->a_half;
     const bool in_b = fabsf(x - pool->b_cx) <= pool->b_half && fabsf(y - pool->b_cy) <= pool->b_half;
     return in_a || in_b;
+}
+
+static bool point_clear_of_pools(float x, float y) {
+    const int cx = (int)floorf(x / CHUNK_SIZE);
+    const int cy = (int)floorf(y / CHUNK_SIZE);
+    for (int oy = cy - 1; oy <= cy + 1; ++oy) {
+        for (int ox = cx - 1; ox <= cx + 1; ++ox) {
+            ChunkPoolSpec pool = make_chunk_pool(ox, oy);
+            if (!pool.has_pool) continue;
+            const float pad_a = pool.a_half + 18.0f;
+            const float pad_b = pool.b_half + 18.0f;
+            if ((fabsf(x - pool.a_cx) <= pad_a && fabsf(y - pool.a_cy) <= pad_a)
+                || (fabsf(x - pool.b_cx) <= pad_b && fabsf(y - pool.b_cy) <= pad_b)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static float terrain_surface_z_at(float x, float y) {
@@ -609,13 +621,10 @@ static bool procedural_collision(const CapsuleCollider *player,
             const ChunkOverride *ov = find_chunk_override(cx, cy, false);
             for (uint32_t slot = 0; slot < 3; ++slot) {
                 if (ov && (ov->tree_mask & (1u << slot))) continue;
-                CircleCollider tree = {
-                    origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
-                    origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
-                    14.0f,
-                    base_z,
-                    base_z + 3.0f
-                };
+                const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
+                const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
+                if (!point_clear_of_pools(tx, ty)) continue;
+                CircleCollider tree = {tx, ty, 14.0f, base_z, base_z + 3.0f};
                 if (distance_between(tree.x, tree.y, 320.0f, 350.0f) > 115.0f
                     && capsule_circle_overlap(player, &tree)) return true;
             }
@@ -721,38 +730,37 @@ static void draw_procedural_chunks(float player_x, float player_y,
             ChunkPoolSpec pool = make_chunk_pool(cx, cy);
             if (pool.has_pool) {
                 const float basin_z = base_z - pool.basin_depth;
-                draw_box(pool.a_cx, pool.a_cy, basin_z - 0.25f,
-                         pool.a_half / 28.0f, 0.22f, pool.a_half / 28.0f,
-                         modulate_color_with_fog(0x3B2A1EFF, fog_color, fog_t));
-                draw_box(pool.b_cx, pool.b_cy, basin_z - 0.26f,
-                         pool.b_half / 28.0f, 0.22f, pool.b_half / 28.0f,
-                         modulate_color_with_fog(0x332419FF, fog_color, fog_t));
+                draw_box(pool.a_cx, pool.a_cy, basin_z - 0.30f,
+                         (pool.a_half * 2.0f) / 28.0f, 0.24f, (pool.a_half * 2.0f) / 28.0f,
+                         modulate_color_with_fog(0x2B1E15FF, fog_color, fog_t));
+                draw_box(pool.b_cx, pool.b_cy, basin_z - 0.31f,
+                         (pool.b_half * 2.0f) / 28.0f, 0.24f, (pool.b_half * 2.0f) / 28.0f,
+                         modulate_color_with_fog(0x231810FF, fog_color, fog_t));
 
                 for (int fi = 0; fi < pool.fish_count; ++fi) {
-                    const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 8.0f;
+                    const float swim = sinf((float)frame * 0.05f + (float)fi * 1.7f) * 14.0f;
                     const float fx = pool.fish_x[fi] + cosf(pool.fish_angle[fi]) * swim;
                     const float fy = pool.fish_y[fi] + sinf(pool.fish_angle[fi]) * swim;
-                    draw_box(fx, fy, basin_z - 0.06f, 0.26f, 0.04f, 0.12f, 0x101318FF);
+                    draw_box(fx, fy, basin_z - 0.12f, 0.34f, 0.05f, 0.16f, 0x0C0F14FF);
                 }
 
                 GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
-                const unsigned int water_tint = modulate_color_with_fog(0x2878B899, fog_color, fog_t * 0.6f);
-                draw_box(pool.a_cx, pool.a_cy, base_z - 0.05f,
-                         (pool.a_half - 1.5f) / 28.0f, 0.04f, (pool.a_half - 1.5f) / 28.0f,
+                const unsigned int water_tint = modulate_color_with_fog(0x1E6FB8B8, fog_color, fog_t * 0.5f);
+                draw_box(pool.a_cx, pool.a_cy, basin_z + 0.06f,
+                         (pool.a_half * 1.96f) / 28.0f, 0.05f, (pool.a_half * 1.96f) / 28.0f,
                          water_tint);
-                draw_box(pool.b_cx, pool.b_cy, base_z - 0.055f,
-                         (pool.b_half - 1.5f) / 28.0f, 0.04f, (pool.b_half - 1.5f) / 28.0f,
+                draw_box(pool.b_cx, pool.b_cy, basin_z + 0.055f,
+                         (pool.b_half * 1.96f) / 28.0f, 0.05f, (pool.b_half * 1.96f) / 28.0f,
                          water_tint);
                 GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
             }
 
             for (uint32_t slot = 0; slot < 3; ++slot) {
                 const bool harvested = ov && (ov->tree_mask & (1u << slot));
-                Entity tree = {
-                    origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f),
-                    origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f),
-                    base_z, 0.0f, 1.5f, true, !harvested
-                };
+                const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
+                const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
+                if (!point_clear_of_pools(tx, ty)) continue;
+                Entity tree = {tx, ty, base_z, 0.0f, 1.5f, true, !harvested};
                 draw_tree(&tree);
             }
 
@@ -842,6 +850,7 @@ static void interact(float px, float py, float pz, Entity *trees, int tree_count
                 if (ov && (ov->tree_mask & (1u << slot))) continue;
                 const float tx = origin_x + 24.0f + hash_unit(cx, cy, slot * 2u) * (CHUNK_SIZE - 48.0f);
                 const float ty = origin_y + 24.0f + hash_unit(cx, cy, slot * 2u + 1u) * (CHUNK_SIZE - 48.0f);
+                if (!point_clear_of_pools(tx, ty)) continue;
                 if (distance_between(px, py, tx, ty) < 50.0f) {
                     ChunkOverride *write_ov = find_chunk_override(cx, cy, true);
                     write_ov->tree_mask |= (unsigned char)(1u << slot);
