@@ -1,0 +1,86 @@
+name: Wii Build
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Homebrew
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install GRRLIB
+        run: |
+          git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
+          make -C /tmp/GRRLIB/GRRLIB clean all install
+
+      - name: Build and package
+        run: make clean package
+
+      - name: Verify outputs
+        run: |
+          test -s endless-nights.dol
+          test -s endless-nights-wii.zip
+          powerpc-eabi-size endless-nights.elf
+
+      - name: Upload Wii build
+        uses: actions/upload-artifact@v4
+        with:
+          name: endless-nights-wii
+          path: |
+            endless-nights.dol
+            endless-nights.elf
+            endless-nights-wii.zip
+            dist/apps/endless-nights/
+          if-no-files-found: error
+
+  dolphin-smoke:
+    name: Dolphin Boot Smoke Test
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download Wii build
+        uses: actions/download-artifact@v4
+        with:
+          name: endless-nights-wii
+          path: artifact
+
+      - name: Install Dolphin
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak xvfb xauth
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
+
+      - name: Boot for 15 seconds
+        run: |
+          set +e
+          timeout --signal=TERM 15s xvfb-run -a             flatpak run --filesystem="$GITHUB_WORKSPACE/artifact:ro"             org.DolphinEmu.dolphin-emu             -b -e "$GITHUB_WORKSPACE/artifact/endless-nights.dol"             > dolphin.log 2>&1
+          status=$?
+          set -e
+          cat dolphin.log
+          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [ "$status" -ne 143 ]; then
+            exit "$status"
+          fi
+
+      - name: Upload Dolphin log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dolphin-smoke-log
+          path: dolphin.log
+          if-no-files-found: warn
