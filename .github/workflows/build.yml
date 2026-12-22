@@ -21,21 +21,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Restore cached GRRLIB
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/devkitpro/portlibs/wii/include/grrlib.h
+            /opt/devkitpro/portlibs/wii/lib/libgrrlib.a
+          key: grrlib-${{ runner.os }}-devkitppc-v1
+
       - name: Install GRRLIB
         run: |
-          git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
-          make -C /tmp/GRRLIB/GRRLIB clean all install
+          if [ ! -s /opt/devkitpro/portlibs/wii/lib/libgrrlib.a ]; then
+            git clone --depth 1 https://github.com/GRRLIB/GRRLIB.git /tmp/GRRLIB
+            make -C /tmp/GRRLIB/GRRLIB clean all install
+          fi
+
+      - name: Restore cached Wii build objects
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: wii-objects-${{ runner.os }}-${{ hashFiles('source/**', 'Makefile') }}
 
       - name: Build synthetic-input smoke binary
         run: |
-          make clean
-          make SMOKE_TEST=1
+          make BUILD=build-smoke SMOKE_TEST=1
           cp endless-nights.dol endless-nights-smoke.dol
+          rm -f endless-nights.elf endless-nights.dol endless-nights.elf.map
 
       - name: Build and package Wii binary
-        run: |
-          make clean
-          make package
+        run: make package
 
       - name: Verify outputs
         run: |
@@ -77,10 +91,20 @@ jobs:
           restore-keys: |
             dolphin-flatpak-${{ runner.os }}-
 
+      - name: Restore cached APT packages
+        uses: actions/cache@v4
+        with:
+          path: .apt-cache
+          key: dolphin-apt-${{ runner.os }}-capture-v1
+
       - name: Install Dolphin and capture tools
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/.apt-cache/partial"
+          chmod -R 777 "$GITHUB_WORKSPACE/.apt-cache"
           sudo apt-get update
-          sudo apt-get install -y flatpak xvfb xauth imagemagick ffmpeg pulseaudio
+          sudo apt-get -o Dir::Cache::archives="$GITHUB_WORKSPACE/.apt-cache" \
+            -o APT::Keep-Downloaded-Packages=true install -y \
+            flatpak xvfb xauth imagemagick ffmpeg pulseaudio
           flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.DolphinEmu.dolphin-emu
 
