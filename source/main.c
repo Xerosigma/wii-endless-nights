@@ -1018,7 +1018,11 @@ static void draw_debug_hud(unsigned int frame, float frame_ms, float fps,
     draw_text(line6, 472.0f, 62.0f, 1, 0xA8C6FFFF);
 }
 
-static bool detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngineState *audio) {
+#ifndef WPAD_EXP_MOTIONPLUS
+#define WPAD_EXP_MOTIONPLUS EXP_MOTION_PLUS
+#endif
+
+static bool __attribute__((unused)) detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngineState *audio) {
     if (!player || !player->active) return false;
     if (player->swing_cooldown > 0) {
         player->swing_cooldown--;
@@ -1041,7 +1045,7 @@ static bool detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngi
     return false;
 }
 
-static void update_motion_plus_targeting(PlayerSlot *player, float dt) {
+static void __attribute__((unused)) update_motion_plus_targeting(PlayerSlot *player, float dt) {
     if (!player || !player->active) return;
 
     u32 ext = 0;
