@@ -38,6 +38,11 @@
 #define CAMERA_SPLIT_DIST_PX 260.0f
 #define CAMERA_REJOIN_DIST_PX 180.0f
 
+#define SWING_ACCEL_THRESHOLD_SQ 5.2f
+#define SWING_COOLDOWN_FRAMES 18
+#define GYRO_SMOOTH_DEADZONE_RAD_S 0.14f
+#define GYRO_TARGET_GAIN_PX 42.0f
+
 #define GRAVITY_Z 28.0f
 #define JUMP_VELOCITY_Z 7.5f
 #define MAX_AUTO_JUMP_DELTA_Z 0.65f
@@ -163,6 +168,10 @@ typedef struct {
     float pointer_x;
     float pointer_y;
     bool pointer_valid;
+    int swing_cooldown;
+    bool motion_plus_active;
+    float gyro_yaw_offset_px;
+    float gyro_pitch_offset_px;
     unsigned int color;
     Survival survival;
 } PlayerSlot;
@@ -986,6 +995,57 @@ static void draw_debug_hud(unsigned int frame, float frame_ms, float fps,
     draw_text(line4, 480.0f, 42.0f, 1, 0xA8C6FFFF);
 }
 
+static bool detect_melee_swing(PlayerSlot *player, unsigned int frame, AudioEngineState *audio) {
+    if (!player || !player->active) return false;
+    if (player->swing_cooldown > 0) {
+        player->swing_cooldown--;
+        return false;
+    }
+
+    vec3w_t accel;
+    WPAD_Accel(player->chan, &accel);
+    const float ax = (float)accel.x;
+    const float ay = (float)accel.y;
+    const float az = (float)accel.z;
+    const float norm_sq = ax * ax + ay * ay + az * az;
+
+    if (norm_sq > SWING_ACCEL_THRESHOLD_SQ) {
+        player->swing_cooldown = SWING_COOLDOWN_FRAMES;
+        audio_trigger_sfx(audio, AUDIO_SFX_SLASH);
+        audio_trigger_remote_slice_sfx(player->chan, frame);
+        return true;
+    }
+    return false;
+}
+
+static void update_motion_plus_targeting(PlayerSlot *player, float dt) {
+    if (!player || !player->active) return;
+
+    u8 ext = 0;
+    if (WPAD_Probe(player->chan, &ext) != WPAD_ERR_NONE || ext != WPAD_EXP_MOTIONPLUS) {
+        player->motion_plus_active = false;
+        player->gyro_yaw_offset_px *= expf(-12.0f * dt);
+        player->gyro_pitch_offset_px *= expf(-12.0f * dt);
+        return;
+    }
+
+    player->motion_plus_active = true;
+    expansion_t exp_data;
+    WPAD_Expansion(player->chan, &exp_data);
+
+    float yaw_rate = (float)exp_data.mp.ry;
+    float pitch_rate = (float)exp_data.mp.rx;
+    if (fabsf(yaw_rate) < GYRO_SMOOTH_DEADZONE_RAD_S) yaw_rate = 0.0f;
+    if (fabsf(pitch_rate) < GYRO_SMOOTH_DEADZONE_RAD_S) pitch_rate = 0.0f;
+
+    const float target_yaw_px = clampf(yaw_rate * GYRO_TARGET_GAIN_PX, -28.0f, 28.0f);
+    const float target_pitch_px = clampf(pitch_rate * GYRO_TARGET_GAIN_PX, -22.0f, 22.0f);
+    const float blend = 1.0f - expf(-14.0f * dt);
+
+    player->gyro_yaw_offset_px = lerpf(player->gyro_yaw_offset_px, target_yaw_px, blend);
+    player->gyro_pitch_offset_px = lerpf(player->gyro_pitch_offset_px, target_pitch_px, blend);
+}
+
 static void interact(float px, float py, float pz, Entity *trees, int tree_count,
                      Entity *rabbits, int rabbit_count, Entity *wolf, Entity *big_wolf,
                      Survival *survival, AudioEngineState *audio, unsigned int frame) {
@@ -1351,10 +1411,10 @@ int main(int argc, char **argv) {
     int last_phase = -1;
 
     PlayerSlot players[MAX_PLAYERS] = {
-        {WPAD_CHAN_0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x00FFFFFF, survival},
-        {WPAD_CHAN_1, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_2, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
-        {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_0, true, 320.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 320.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x00FFFFFF, survival},
+        {WPAD_CHAN_1, false, 360.0f, 390.0f, 0.0f, 0.0f, 0.85f, true, 360.0f, 390.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFFE638FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_2, false, 300.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 300.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0xFF4CE0FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
+        {WPAD_CHAN_3, false, 340.0f, 410.0f, 0.0f, 0.0f, 0.85f, true, 340.0f, 410.0f, 1.0f, 0.0f, 320.0f, 240.0f, false, 0, false, 0.0f, 0.0f, 0x3A3F47FF, {MAX_STAT_CAP, MAX_STAT_CAP, 20.0f, 0, 0, 0, 0, false, 0.0f}},
     };
     MultiplayerCameraState mp_cam = {1, false, 0.0f, 0, -1, 320.0f, 390.0f, 0.0f};
 
@@ -1423,16 +1483,19 @@ int main(int argc, char **argv) {
 #else
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             if (!players[i].active) continue;
+            update_motion_plus_targeting(&players[i], 1.0f / 60.0f);
             unsigned int p_down = WPAD_ButtonsDown(players[i].chan);
             ir_t p_ir;
             WPAD_IR(players[i].chan, &p_ir);
             players[i].pointer_valid = p_ir.valid;
             if (p_ir.valid) {
-                players[i].pointer_x = p_ir.x;
-                players[i].pointer_y = p_ir.y;
+                const float smooth_x = p_ir.x + (players[i].motion_plus_active ? players[i].gyro_yaw_offset_px * 0.35f : 0.0f);
+                const float smooth_y = p_ir.y + (players[i].motion_plus_active ? players[i].gyro_pitch_offset_px * 0.35f : 0.0f);
+                players[i].pointer_x = clampf(smooth_x, 0.0f, SCREEN_W);
+                players[i].pointer_y = clampf(smooth_y, 0.0f, SCREEN_H);
                 if (p_down & WPAD_BUTTON_A) {
-                    const float dx = p_ir.x - SCREEN_W * 0.5f;
-                    const float dy = p_ir.y - 300.0f;
+                    const float dx = (p_ir.x - SCREEN_W * 0.5f) + (players[i].motion_plus_active ? players[i].gyro_yaw_offset_px : 0.0f);
+                    const float dy = (p_ir.y - 300.0f) + (players[i].motion_plus_active ? players[i].gyro_pitch_offset_px : 0.0f);
                     const float yaw = camera_yaw_rad;
                     players[i].target_x = camera_game_x + dx * cosf(yaw) + dy * sinf(yaw);
                     players[i].target_y = camera_game_y - dx * sinf(yaw) + dy * cosf(yaw);
@@ -1453,6 +1516,17 @@ int main(int argc, char **argv) {
             }
             if (p_down & WPAD_BUTTON_2) {
                 players[i].survival.selected = (players[i].survival.selected + INV_SLOT_COUNT - 1) % INV_SLOT_COUNT;
+            }
+            if (detect_melee_swing(&players[i], frame, &audio)) {
+                Survival slot_view = players[i].survival;
+                slot_view.fire_fuel = communal_fire_fuel;
+                interact(players[i].x, players[i].y, players[i].z, trees, 3, rabbits, 2,
+                         &wolf, &big_wolf, &slot_view, &audio, frame);
+                players[i].survival.wood = slot_view.wood;
+                players[i].survival.meat = slot_view.meat;
+                players[i].survival.torch_lit = slot_view.torch_lit;
+                players[i].survival.torch_fuel = slot_view.torch_fuel;
+                communal_fire_fuel = slot_view.fire_fuel;
             }
             if (p_down & WPAD_BUTTON_B) {
                 CapsuleCollider pickup_capsule = make_capsule(
